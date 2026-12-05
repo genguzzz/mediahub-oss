@@ -7,14 +7,15 @@
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
-import { query } from "@anthropic-ai/claude-agent-sdk";
 import { config } from "../config.ts";
 import { logger } from "../log.ts";
-import { agentOptions, aiConfig } from "./client.ts";
+import { agentQuery, agentRequest, aiConfigured } from "./client.ts";
+import { openTurn } from "./mcp.ts";
+import { effective } from "./settings.ts";
 import { costOf, type Usage } from "./settings.ts";
 import { systemPrompt } from "./prompt.ts";
 import { lookup as lookupCard, refsIn, type Card, type CardStore } from "./cards.ts";
-import { labelOf, mcpServer, type Resource, type ToolCtx } from "./tools.ts";
+import { labelOf, type Resource, type ToolCtx } from "./tools.ts";
 import { profile, recall } from "./memory.ts";
 
 const log = logger("ai");
@@ -275,8 +276,10 @@ async function turn(app: FastifyInstance, c: Chat, question: string, model: stri
     return { usage, ...(c != null ? { costUsd: Math.round(c * 10000) / 10000 } : {}) };
   };
   const findTool = (tid: string) => steps.find((x): x is Extract<Step, { t: "tool" }> => x.t === "tool" && x.id === tid);
+  let closeTurn = () => {};
   try {
-    const e = await aiConfig();
+    aiConfigured();
+    const e = await effective();
     usedModel = model || e.model;
     const ctx: ToolCtx = {
       app, adult: context.adult, refs: c.refs, cards: (c.cards ??= {}),
@@ -302,10 +305,9 @@ async function turn(app: FastifyInstance, c: Chat, question: string, model: stri
     const web = context.webSearch ?? e.webSearch;
     const effort = context.effort ?? e.effort;
     const prompt = `<turn_context>\n${system.turn}\n</turn_context>\n\n${c.sessionId ? "" : earlier(c)}${question}`;
-    const stream = query({
-      prompt,
-      options: agentOptions({ e, model: usedModel, system: system.stable, web, effort, resume: c.sessionId, abort: run.abort, mcp: mcpServer(ctx) }),
-    });
+    const tools = openTurn(ctx);
+    closeTurn = tools.close;
+    const stream = agentQuery(prompt, agentRequest({ e, model: usedModel, system: system.stable, web, effort, resume: c.sessionId, mcpToken: tools.token }), run.abort);
     // a content block's step, by its index in the current API message (reset at each message_start)
     let blockStep = new Map<number, Step>();
     const thinkStart = new Map<number, number>();
@@ -420,5 +422,7 @@ async function turn(app: FastifyInstance, c: Chat, question: string, model: stri
     c.updated = Date.now();
     await save(c);
     ev({ type: "error", error: err });
+  } finally {
+    closeTurn();
   }
 }

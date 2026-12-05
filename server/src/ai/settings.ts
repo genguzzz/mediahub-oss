@@ -1,15 +1,14 @@
-// AI settings: API key, endpoint (an Anthropic-compatible base URL), model, thinking effort, web search. Each comes
-// from the server environment (AI_API_KEY, AI_BASE_URL, AI_MODEL, AI_EFFORT) or is set from the app / /admin, which wins and is
-// stored in DATA_DIR/ai/settings.json (mode 600). Clearing a stored value falls back to the environment.
-//
-// Model calls always go out through AI_PROXY (an http(s):// or socks5:// proxy, e.g. a residential exit);
-// with no proxy configured the assistant refuses to run rather than calling from the server's own address.
+// AI settings: model, thinking effort, web search. Each comes from the server environment (AI_MODEL, AI_EFFORT,
+// AI_WEB_SEARCH) or is set from the app / /admin, which wins and is stored in DATA_DIR/ai/settings.json (mode 600).
+// Clearing a stored value falls back to the environment. The credential and the residential proxy are agentd's
+// (client.ts): status() shows what agentd reports, and a key can't be set here.
 import { mkdir, readFile, writeFile, chmod } from "node:fs/promises";
 import path from "node:path";
 import { config } from "../config.ts";
+import { agentdHealth } from "./client.ts";
 
 export type Effort = "off" | "low" | "medium" | "high";
-export interface Stored { apiKey?: string; baseUrl?: string; model?: string; effort?: Effort; webSearch?: boolean }
+export interface Stored { model?: string; effort?: Effort; webSearch?: boolean }
 
 // How hard the model thinks (adaptive thinking's effort; "off" = no thinking): fewer thinking tokens at lower
 // levels. The app's model menu shows these lists as given (chatOptions), so every app has the same choices.
@@ -49,26 +48,25 @@ let loaded = false;
 
 async function load(): Promise<Stored> {
   if (loaded) return stored;
-  stored = await readFile(file, "utf8").then((t) => JSON.parse(t) as Stored).catch(() => ({}));
+  // a key / endpoint stored before agentd took the credential over is ignored (and dropped at the next write)
+  const raw = await readFile(file, "utf8").then((t) => JSON.parse(t) as Stored & { apiKey?: string; baseUrl?: string }).catch(() => ({}));
+  const { apiKey: _k, baseUrl: _b, ...rest } = raw as Stored & { apiKey?: string; baseUrl?: string };
+  stored = rest;
   loaded = true;
   return stored;
 }
 
-export interface Effective { apiKey: string; baseUrl: string; model: string; effort: Effort; webSearch: boolean; proxy: string }
+export interface Effective { model: string; effort: Effort; webSearch: boolean }
 
 export async function effective(): Promise<Effective> {
   const s = await load();
   return {
-    apiKey: s.apiKey || process.env.AI_API_KEY || "",
-    baseUrl: s.baseUrl || process.env.AI_BASE_URL || "",
     model: s.model || process.env.AI_MODEL || DEFAULT_MODEL,
     effort: s.effort ?? (isEffort(process.env.AI_EFFORT) ? process.env.AI_EFFORT : DEFAULT_EFFORT),
     webSearch: s.webSearch ?? process.env.AI_WEB_SEARCH !== "0",
-    proxy: process.env.AI_PROXY || "",
   };
 }
 
-const mask = (k: string) => (k ? `已设置（${k.length} 位，末尾 ${k.slice(-4)}）` : "");
 function proxyLabel(url: string) {
   try {
     const u = new URL(url);
@@ -82,27 +80,32 @@ function proxyLabel(url: string) {
 export async function status() {
   const s = await load();
   const e = await effective();
+  const h = await agentdHealth();
+  const cred = h?.credential;
   return {
-    configured: !!e.apiKey && !!e.proxy,
-    apiKey: mask(e.apiKey),
-    apiKeyFrom: s.apiKey ? "app" : process.env.AI_API_KEY ? "server" : null,
-    baseUrl: e.baseUrl,
-    baseUrlFrom: s.baseUrl ? "app" : process.env.AI_BASE_URL ? "server" : null,
+    configured: !!h?.ok,
+    apiKey: !h ? "连不上 agentd" : cred?.set ? `agentd 统一管理（${cred.kind === "oauth" ? "订阅" : "API Key"}，末尾 ${cred.last4}）` : "agentd 还没有凭据",
+    apiKeyFrom: h ? "agentd" : null,
+    baseUrl: "",
+    baseUrlFrom: null,
     model: e.model,
     modelFrom: s.model ? "app" : process.env.AI_MODEL ? "server" : null,
     effort: e.effort,
     effortFrom: s.effort ? "app" : isEffort(process.env.AI_EFFORT) ? "server" : null,
     efforts: EFFORTS,
     webSearch: e.webSearch,
-    proxy: e.proxy ? proxyLabel(e.proxy) : null,
+    proxy: h?.proxy ? proxyLabel(h.proxy) : null,
     models: MODELS,
   };
 }
 
 /** Partial update; "" clears a stored value (back to the server environment). */
 export async function update(patch: { apiKey?: string; baseUrl?: string; model?: string; effort?: Effort | null; webSearch?: boolean | null }) {
+  if (patch.apiKey?.trim() || patch.baseUrl?.trim()) {
+    throw Object.assign(new Error("AI 凭据由 agentd 统一管理，这里不能设置"), { statusCode: 400 });
+  }
   const s = { ...(await load()) };
-  for (const k of ["apiKey", "baseUrl", "model"] as const) {
+  for (const k of ["model"] as const) {
     const v = patch[k];
     if (v === undefined) continue;
     if (v.trim()) s[k] = v.trim();
@@ -112,7 +115,6 @@ export async function update(patch: { apiKey?: string; baseUrl?: string; model?:
   else if (patch.effort !== undefined) s.effort = patch.effort;
   if (patch.webSearch === null) delete s.webSearch;
   else if (patch.webSearch !== undefined) s.webSearch = patch.webSearch;
-  if (s.baseUrl && !/^https?:\/\/[^\s]+$/.test(s.baseUrl)) throw Object.assign(new Error("接口地址要以 http:// 或 https:// 开头"), { statusCode: 400 });
   await mkdir(dir, { recursive: true });
   await writeFile(file, JSON.stringify(s, null, 2), { mode: 0o600 });
   await chmod(file, 0o600);

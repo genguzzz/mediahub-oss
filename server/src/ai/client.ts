@@ -1,75 +1,62 @@
-// How the assistant reaches the model: the Claude Agent SDK (the Claude Code harness, as in OKX Helper), one
-// CLI process per turn. Every request goes through AI_PROXY (see settings.ts); there is no direct path, so a
-// missing or broken proxy shows up as an error in the chat instead of a silent call from the server's
-// datacenter address. The CLI's own state (session transcripts, config) lives in DATA_DIR/ai/claude.
-import { mkdirSync } from "node:fs";
-import path from "node:path";
-import type { McpSdkServerConfigWithInstance, Options } from "@anthropic-ai/claude-agent-sdk";
+// How the assistant reaches the model: through agentd, the host's one Claude Agent SDK runtime (shared with
+// 书库 and OKX Helper; its repo's README). agentd owns the credential, the residential proxy and the queue; a
+// turn here sends the query() options and reads the SDK's messages back as NDJSON, so chat.ts handles them as
+// if the SDK ran in this process (client: the agentd package, github:genguzzz/agentd). Our tools stay here: each turn gets an MCP endpoint of its own,
+// /internal/mcp/<turn token> on this server (mcp.ts), which agentd's CLI calls over HTTP on 127.0.0.1.
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { AgentdError, health, query, type Health } from "agentd";
 import { config } from "../config.ts";
-import { effective, type Effective } from "./settings.ts";
+import type { Effective } from "./settings.ts";
 
 export class AiNotReady extends Error {
   statusCode = 503;
   code = "ai_not_configured";
 }
 
-const home = path.join(config.dataDir, "ai", "claude");
-const cwd = path.join(home, "work");
+const agentdUrl = () => (process.env.AGENTD_URL || "http://127.0.0.1:8795").replace(/\/$/, "");
+const agentdToken = () => process.env.AGENTD_TOKEN || "";
 
-export async function aiConfig(): Promise<Effective> {
-  const e = await effective();
-  if (!e.apiKey) throw new AiNotReady("还没有配置 AI：设置 → AI 助手里填 API Key");
-  if (!e.proxy) throw new AiNotReady("服务端没有配置 AI_PROXY：模型请求必须经代理发出，不会直连");
-  if (/^socks/i.test(e.proxy)) throw new AiNotReady("AI_PROXY 要是 http(s):// 代理（Claude 运行时不支持 socks）");
-  return e;
+/** agentd's own status (credential kind / last 4, proxy, queue); null when it can't be reached. */
+export async function agentdHealth(): Promise<Health | null> {
+  if (!agentdToken()) return null;
+  try {
+    return await health({ url: agentdUrl(), token: agentdToken() });
+  } catch {
+    return null;
+  }
 }
 
-/** The CLI's environment: replaces process.env entirely, so nothing else (keys, proxies) leaks in. */
-function env(e: Effective): Record<string, string> {
-  const noProxy = "127.0.0.1,localhost,::1";
-  return {
-    PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
-    HOME: home,
-    CLAUDE_CONFIG_DIR: home,
-    TZ: process.env.TZ ?? "Asia/Shanghai",
-    // OAuth tokens and API keys go in different variables
-    ...(/^sk-ant-oat/.test(e.apiKey) ? { CLAUDE_CODE_OAUTH_TOKEN: e.apiKey } : { ANTHROPIC_API_KEY: e.apiKey }),
-    ...(e.baseUrl ? { ANTHROPIC_BASE_URL: e.baseUrl } : {}),
-    HTTPS_PROXY: e.proxy, HTTP_PROXY: e.proxy, https_proxy: e.proxy, http_proxy: e.proxy, NO_PROXY: noProxy, no_proxy: noProxy,
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", // no telemetry / update checks
-    DISABLE_AUTOUPDATER: "1",
-    ENABLE_TOOL_SEARCH: "false",
-    CLAUDE_CODE_MAX_RETRIES: "3",
-    MAX_MCP_OUTPUT_TOKENS: "12000",
-    CLAUDE_AGENT_SDK_CLIENT_APP: "mediahub",
-  };
+export function aiConfigured() {
+  if (!agentdToken()) throw new AiNotReady("服务端没有配置 AGENTD_TOKEN：AI 由 agentd 统一提供");
 }
 
-export function agentOptions(o: {
-  e: Effective; model: string; system: string; web: boolean; effort: Effective["effort"]; resume?: string;
-  abort: AbortController; mcp: McpSdkServerConfigWithInstance;
-}): Options {
-  mkdirSync(cwd, { recursive: true });
+export function agentRequest(o: {
+  e: Effective; model: string; system: string; web: boolean; effort: Effective["effort"]; resume?: string; mcpToken: string;
+}) {
   const web = o.web ? ["WebSearch", "WebFetch"] : [];
   return {
+    label: "mediahub",
     model: o.model,
     // the stable prompt (changes only with 隐藏内容): rendered every request, not frozen into the session
-    systemPrompt: { type: "custom", prompt: o.system, snapshot: false },
+    systemPrompt: { type: "custom" as const, prompt: o.system, snapshot: false },
     tools: web, // built-in tools: only web search / fetch
     allowedTools: ["mcp__mediahub__*", ...web],
-    mcpServers: { mediahub: o.mcp },
-    strictMcpConfig: true,
-    settingSources: [],
-    permissionMode: "dontAsk",
+    mcpServers: { mediahub: { type: "http" as const, url: `http://127.0.0.1:${config.port}/internal/mcp/${o.mcpToken}` } },
     maxTurns: 30,
     includePartialMessages: true,
     ...(o.effort === "off"
-      ? { thinking: { type: "disabled" } }
-      : { thinking: { type: "adaptive", display: "summarized" }, effort: o.effort }),
+      ? { thinking: { type: "disabled" as const } }
+      : { thinking: { type: "adaptive" as const, display: "summarized" as const }, effort: o.effort }),
     ...(o.resume ? { resume: o.resume } : {}),
-    abortController: o.abort,
-    cwd,
-    env: env(o.e),
-    stderr: () => {},
   };
+}
+
+/** query() through agentd: the same SDK messages, in order; aborting stops the turn there too. */
+export async function* agentQuery(prompt: string, options: ReturnType<typeof agentRequest>, abort: AbortController): AsyncGenerator<SDKMessage> {
+  try {
+    for await (const m of query({ url: agentdUrl(), token: agentdToken(), request: { prompt, ...options }, signal: abort.signal })) yield m as SDKMessage;
+  } catch (e) {
+    if (e instanceof AgentdError && e.status === 0 && !abort.signal.aborted) throw new Error(`连不上 agentd（${e.message}）`);
+    throw e;
+  }
 }

@@ -5,6 +5,7 @@ import { z } from "zod";
 import { attach, getChat, phoneResult, listChats, removeChat, startChat, stopChat } from "./chat.ts";
 import { allMemories, forget, saveMemory } from "./memory.ts";
 import { chatOptions, status, update } from "./settings.ts";
+import { registerMcp } from "./mcp.ts";
 
 function sse(reply: FastifyReply, chatId: number, onClose?: () => void) {
   reply.hijack();
@@ -40,6 +41,7 @@ const Settings = z.object({
 });
 
 export function registerAi(app: FastifyInstance) {
+  registerMcp(app);
   app.get("/v1/ai/settings", async () => status());
   // the chat's model menu (both apps render these lists as given)
   app.get("/v1/ai/options", async () => chatOptions());
