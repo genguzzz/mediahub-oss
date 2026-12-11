@@ -1,0 +1,134 @@
+// Package config: every setting comes from the environment (server-go/.env.example lists them). Secrets never live
+// in the repo. One process holds what the Node server, MoviePilot and the Prowlarr115 plugin held before.
+package config
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+)
+
+type Config struct {
+	Host, Port        string
+	DataDir, CacheDir string
+	AppToken          string
+	AdminToken        string
+	UpdatesDir        string
+	UpdatesBase       string
+	PublicURL         string // how phones reach this server (used for nothing secret; optional)
+	WebDir            string // optional: serve the web UI from disk instead of the embedded copy (development)
+
+	TMDBKey      string // TMDb v3 API key or v4 read token
+	TMDBURL      string
+	TMDBLang     string
+	TMDBImageURL string
+
+	EmbyURL       string // Emby as this server reaches it (admin API with EMBY_API_KEY)
+	EmbyAPIKey    string
+	EmbyPublicURL string // Emby / gateway address the app logs in to (GET /v1/emby/account)
+	EmbyUser      string
+	EmbyPass      string
+	EmbyPlayURL   string // what the web UI's /emby proxy forwards to (the gateway: playback → go-emby2openlist 302)
+	EmbyLibRoot   string // library root as Emby sees it (/media/library)
+
+	ProwlarrURL     string
+	ProwlarrKey     string
+	ExcludeIndexers []int
+
+	OpenListURL    string
+	OpenListUser   string
+	OpenListPass   string
+	OpenListPublic string // base written into strm (reachable by Emby / go-emby2openlist)
+	MediaRoot      string // 115 media root inside OpenList (/115/Emby)
+	LibOLRoot      string // library root inside OpenList (local storage, /library)
+
+	Cookie115 string
+	Proxy115  string
+
+	QBURL, QBUser, QBPass string
+	BufferLocal           string // qB save path for the NAS buffer
+	BufferOL              string // the same folder seen through OpenList
+	BufferMaxGB           float64
+
+	FlareSolverrURL string
+	SourceProxy     string
+	IndexProxy      string
+	PlayerUA        string
+
+	Policy string // optional JSON overriding the selection policy
+
+	SubscribeEvery int // minutes between subscription searches (0 = off)
+}
+
+func env(k, def string) string {
+	if v, ok := os.LookupEnv(k); ok && v != "" {
+		return v
+	}
+	return def
+}
+
+func Load() (*Config, error) {
+	c := &Config{
+		Host: env("HOST", "0.0.0.0"), Port: env("PORT", "8793"),
+		DataDir: env("DATA_DIR", "./data"), CacheDir: env("CACHE_DIR", "./cache"),
+		AppToken: os.Getenv("APP_TOKEN"), AdminToken: os.Getenv("ADMIN_TOKEN"),
+		UpdatesDir: env("UPDATES_DIR", "./updates"), UpdatesBase: env("UPDATES_BASE", "https://media.example.com/updates"),
+		PublicURL: os.Getenv("PUBLIC_URL"), WebDir: os.Getenv("WEB_DIR"),
+
+		TMDBKey: os.Getenv("TMDB_API_KEY"), TMDBURL: strings.TrimRight(env("TMDB_URL", "https://api.themoviedb.org/3"), "/"),
+		TMDBLang: env("TMDB_LANG", "zh-CN"), TMDBImageURL: strings.TrimRight(env("TMDB_IMAGE_URL", "https://image.tmdb.org/t/p"), "/"),
+
+		EmbyURL: strings.TrimRight(env("EMBY_URL", "http://emby:8096"), "/"), EmbyAPIKey: os.Getenv("EMBY_API_KEY"),
+		EmbyPublicURL: strings.TrimRight(env("EMBY_PUBLIC_URL", "https://emby.example.com:8920"), "/"),
+		EmbyUser:      os.Getenv("EMBY_USER"), EmbyPass: os.Getenv("EMBY_PASS"),
+		EmbyLibRoot: strings.TrimRight(env("EMBY_LIB_ROOT", "/media/library"), "/"),
+
+		ProwlarrURL: strings.TrimRight(os.Getenv("PROWLARR_URL"), "/"), ProwlarrKey: os.Getenv("PROWLARR_API_KEY"),
+
+		OpenListURL:  strings.TrimRight(env("OPENLIST_URL", "http://openlist:5244"), "/"),
+		OpenListUser: env("OPENLIST_USER", "admin"), OpenListPass: os.Getenv("OPENLIST_PASS"),
+		MediaRoot: "/" + strings.Trim(env("MEDIA_ROOT", "/115/Emby"), "/"),
+		LibOLRoot: "/" + strings.Trim(env("LIB_OL_ROOT", "/library"), "/"),
+
+		Cookie115: os.Getenv("COOKIE_115"), Proxy115: os.Getenv("PROXY_115"),
+
+		QBURL: strings.TrimRight(os.Getenv("QB_URL"), "/"), QBUser: os.Getenv("QB_USER"), QBPass: os.Getenv("QB_PASS"),
+		BufferLocal: env("BUFFER_LOCAL", "/downloads/.mediahub-buffer"), BufferOL: env("BUFFER_OL", "/buffer"),
+
+		FlareSolverrURL: env("FLARESOLVERR_URL", "http://flaresolverr:8191/v1"),
+		SourceProxy:     os.Getenv("SOURCE_PROXY"), IndexProxy: os.Getenv("INDEX_PROXY"),
+		PlayerUA: env("PLAYER_UA", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"),
+		Policy:   os.Getenv("POLICY"),
+	}
+	c.OpenListPublic = strings.TrimRight(env("OPENLIST_PUBLIC", c.OpenListURL), "/")
+	c.EmbyPlayURL = strings.TrimRight(env("EMBY_PLAY_URL", c.EmbyURL), "/")
+	c.BufferMaxGB, _ = strconv.ParseFloat(env("BUFFER_MAX_GB", "20"), 64)
+	c.SubscribeEvery, _ = strconv.Atoi(env("SUBSCRIBE_EVERY_MIN", "240"))
+	for _, s := range strings.Split(os.Getenv("EXCLUDE_INDEXERS"), ",") {
+		if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
+			c.ExcludeIndexers = append(c.ExcludeIndexers, n)
+		}
+	}
+	if c.AppToken == "" || c.AdminToken == "" {
+		return nil, fmt.Errorf("missing env APP_TOKEN / ADMIN_TOKEN")
+	}
+	return c, nil
+}
+
+// Missing lists the optional integrations that are not configured (shown on the health page).
+func (c *Config) Missing() []string {
+	var out []string
+	add := func(ok bool, name string) {
+		if !ok {
+			out = append(out, name)
+		}
+	}
+	add(c.TMDBKey != "", "TMDB_API_KEY")
+	add(c.EmbyAPIKey != "", "EMBY_API_KEY")
+	add(c.ProwlarrURL != "" && c.ProwlarrKey != "", "PROWLARR_URL/PROWLARR_API_KEY")
+	add(c.OpenListPass != "", "OPENLIST_PASS")
+	add(c.Cookie115 != "", "COOKIE_115")
+	add(c.QBURL != "", "QB_URL")
+	return out
+}

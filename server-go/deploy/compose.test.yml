@@ -1,0 +1,29 @@
+# Self-contained test stack: mediahub-go + Emby + OpenList, bound to 127.0.0.1 only.
+# docker compose -p mhgo -f compose.test.yml --env-file test.env up -d --build
+services:
+  mediahub:
+    build: ..
+    env_file: test.env
+    environment:
+      EMBY_URL: http://emby:8096
+      EMBY_PLAY_URL: http://emby:8096
+      EMBY_LIB_ROOT: /media/library
+      OPENLIST_URL: http://openlist:5244
+      OPENLIST_PUBLIC: http://openlist:5244
+      MEDIA_ROOT: /115/Emby
+      LIB_OL_ROOT: /library
+    volumes: [data:/data]
+    ports: ["127.0.0.1:${MH_PORT:-28793}:8793"]
+    depends_on: [emby, openlist]
+  emby:
+    image: emby/embyserver:latest
+    volumes: [emby-config:/config, library:/media/library]
+    ports: ["127.0.0.1:${EMBY_PORT:-28796}:8096"]
+  openlist:
+    image: openlistteam/openlist:latest
+    user: "0:0"
+    environment:
+      OPENLIST_ADMIN_PASSWORD: ${OPENLIST_PASS}
+    volumes: [openlist-data:/opt/openlist/data, library:/library-store, fake115:/fake115]
+    ports: ["127.0.0.1:${OL_PORT:-28794}:5244"]
+volumes: {data: {}, emby-config: {}, library: {}, openlist-data: {}, fake115: {}}
