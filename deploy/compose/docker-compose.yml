@@ -81,7 +81,7 @@ services:
 
   prowlarr:
     <<: *common
-    image: lscr.io/linuxserver/prowlarr:${PROWLARR_TAG:-latest}
+    image: linuxserver/prowlarr:${PROWLARR_TAG:-latest}
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       PUID: ${PUID:-1000}
@@ -143,7 +143,7 @@ services:
   qbittorrent:
     <<: *common
     profiles: [qbittorrent]
-    image: lscr.io/linuxserver/qbittorrent:latest
+    image: linuxserver/qbittorrent:latest
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       PUID: ${PUID:-1000}

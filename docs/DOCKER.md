@@ -11,9 +11,9 @@
 | `openlist` | `ghcr.io/<owner>/mediahub-openlist` | OpenList；启动时设 admin 密码、导出令牌、建本地存储 |
 | `ge2o` | `ghcr.io/<owner>/mediahub-ge2o` | go-emby2openlist；配置由 `deploy/nas/ge2o.config.template.yml` 渲染，令牌自动读取 |
 | `emby` | `emby/embyserver` | 媒体库 |
-| `prowlarr` | `lscr.io/linuxserver/prowlarr` | 索引器 |
+| `prowlarr` | `linuxserver/prowlarr` | 索引器 |
 | `flaresolverr` | `ghcr.io/flaresolverr/flaresolverr` | 可选，`--profile flaresolverr` |
-| `qbittorrent` | `lscr.io/linuxserver/qbittorrent` | 可选，NAS 缓冲，`--profile qbittorrent` |
+| `qbittorrent` | `linuxserver/qbittorrent` | 可选，NAS 缓冲，`--profile qbittorrent` |
 
 ## 启动
 
