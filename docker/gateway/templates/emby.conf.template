@@ -1,0 +1,60 @@
+# Emby 前端（:8920）-> Emby；播放类请求 -> go-emby2openlist（302 到 115 CDN）。说明见 deploy/nas/nginx-emby.conf。
+proxy_cache_path /var/cache/nginx/emby-img levels=1:2 keys_zone=emby_img:8m max_size=2g inactive=60d use_temp_path=off;
+
+map $http_upgrade $emby_conn_upgrade {
+    default upgrade;
+    ''      '';
+}
+
+server {
+    include /etc/nginx/mediahub/listen-emby.conf;
+    server_name ${MEDIAHUB_EMBY_SERVER_NAME};
+    keepalive_timeout 120s;
+    client_max_body_size 100m;
+    set $emby_up ${EMBY_UPSTREAM};
+    set $ge2o_up ${GE2O_UPSTREAM};
+
+    gzip_types application/json application/javascript text/javascript text/css application/xml text/xml image/svg+xml;
+    gzip_min_length 1024;
+    gzip_comp_level 4;
+
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+
+    location ~* /embywebsocket {
+        proxy_pass http://$emby_up;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $emby_conn_upgrade;
+        proxy_read_timeout 86400s;
+    }
+    location ~* /videos/[^/]+/[^/]+/subtitles/ {
+        proxy_pass http://$emby_up;
+    }
+    location ~* (/items/[^/]+/playbackinfo|/(videos|audio)/[^/]+/(stream|universal|original|master|main\.m3u8)|/videos/proxy_(playlist|ts|subtitle)|/items/[^/]+/download|/sync/jobitems/[^/]+/file|/sessions/playing/(stopped|progress)) {
+        proxy_pass http://$ge2o_up;
+        proxy_buffering off;
+        proxy_request_buffering off;
+    }
+    location ~* /items/[^/]+/images/ {
+        proxy_pass http://$emby_up;
+        proxy_cache emby_img;
+        proxy_cache_key $request_uri;
+        proxy_cache_valid 200 30d;
+        proxy_cache_valid 404 1m;
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout updating;
+        proxy_ignore_headers Cache-Control Expires Set-Cookie Vary;
+        proxy_hide_header Set-Cookie;
+        expires 30d;
+        add_header X-Cache $upstream_cache_status;
+    }
+    location / {
+        proxy_pass http://$emby_up;
+    }
+}

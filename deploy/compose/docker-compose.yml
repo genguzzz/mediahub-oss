@@ -1,0 +1,161 @@
+# 影库整套：后端 + MoviePilot（含插件 Prowlarr115）+ Prowlarr + OpenList + Emby + go-emby2openlist + 网关 nginx。
+# 可选：FlareSolverr（--profile flaresolverr）、qBittorrent NAS 缓冲（--profile qbittorrent）。
+# 用法见 docs/DOCKER.md：cp .env.example .env，填好后 docker compose up -d。
+name: ${COMPOSE_PROJECT_NAME:-mediahub}
+
+x-common: &common
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  gateway:
+    <<: *common
+    image: ${MEDIAHUB_IMAGE_PREFIX:-ghcr.io/genguzzz/mediahub}-gateway:${MEDIAHUB_TAG:-latest}
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      MEDIAHUB_TLS: ${MEDIAHUB_TLS:-off}
+      MEDIAHUB_SERVER_NAME: ${MEDIAHUB_SERVER_NAME:-_}
+      MEDIAHUB_EMBY_SERVER_NAME: ${MEDIAHUB_EMBY_SERVER_NAME:-_}
+    ports:
+      - "${GATEWAY_BIND:-0.0.0.0}:${HTTP_PORT:-80}:80"
+      - "${GATEWAY_BIND:-0.0.0.0}:${HTTPS_PORT:-443}:443"
+      - "${GATEWAY_BIND:-0.0.0.0}:${EMBY_PORT:-8920}:8920"
+    volumes:
+      - ${DATA_ROOT:-./data}/server/updates:/srv/updates:ro
+      - ${DATA_ROOT:-./data}/gateway/cache:/var/cache/nginx/emby-img
+      - ${DATA_ROOT:-./data}/gateway/certs:/etc/nginx/certs:ro
+    depends_on: [mediahub, emby, ge2o]
+
+  mediahub:
+    <<: *common
+    image: ${MEDIAHUB_IMAGE_PREFIX:-ghcr.io/genguzzz/mediahub}-server:${MEDIAHUB_TAG:-latest}
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      APP_TOKEN: ${APP_TOKEN:?在 .env 里设置 APP_TOKEN}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?在 .env 里设置 ADMIN_TOKEN}
+      MP_API_KEY: ${MP_API_KEY}
+      # App 用这个地址直连 Emby（经网关 :8920），后端也用它监听 Emby 推送
+      EMBY_URL: ${EMBY_PUBLIC_URL:-http://gateway:8920}
+      EMBY_USER: ${EMBY_USER:-}
+      EMBY_PASS: ${EMBY_PASS:-}
+      UPDATES_BASE: ${PUBLIC_URL:-http://localhost}/updates
+      SOURCE_PROXY: ${SOURCE_PROXY:-}
+      INDEX_PROXY: ${INDEX_PROXY:-}
+      ASSRT_TOKEN: ${ASSRT_TOKEN:-}
+      AGENTD_URL: ${AGENTD_URL:-}
+      AGENTD_TOKEN: ${AGENTD_TOKEN:-}
+      AI_MODEL: ${AI_MODEL:-}
+      AI_EFFORT: ${AI_EFFORT:-}
+      AI_WEB_SEARCH: ${AI_WEB_SEARCH:-1}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      HOST: 0.0.0.0
+      PORT: "8793"
+      MP_URL: http://moviepilot:3000/api/v1
+      DATA_DIR: /data/data
+      CACHE_DIR: /data/cache
+      UPDATES_DIR: /data/updates
+      FLARESOLVERR_URL: ${FLARESOLVERR_URL:-http://flaresolverr:8191/v1}
+    volumes:
+      - ${DATA_ROOT:-./data}/server:/data
+    depends_on: [moviepilot]
+
+  moviepilot:
+    <<: *common
+    image: ${MEDIAHUB_IMAGE_PREFIX:-ghcr.io/genguzzz/mediahub}-moviepilot:${MEDIAHUB_TAG:-latest}
+    hostname: moviepilot
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      PUID: "0"
+      PGID: "0"
+      UMASK: "022"
+      # 后端用同一个令牌调 MP（MP_API_KEY，≥16 字符）
+      API_TOKEN: ${MP_API_KEY:?在 .env 里设置 MP_API_KEY（openssl rand -hex 16）}
+    volumes:
+      - ${DATA_ROOT:-./data}/moviepilot/config:/config
+      - ${DATA_ROOT:-./data}/media:/media
+    ports:
+      - "${MP_BIND:-127.0.0.1}:${MP_PORT:-3000}:3000"
+    mem_limit: ${MP_MEM_LIMIT:-1536m}
+
+  prowlarr:
+    <<: *common
+    image: lscr.io/linuxserver/prowlarr:${PROWLARR_TAG:-latest}
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+    volumes:
+      - ${DATA_ROOT:-./data}/prowlarr:/config
+    ports:
+      - "${PROWLARR_BIND:-127.0.0.1}:${PROWLARR_PORT:-9696}:9696"
+
+  openlist:
+    <<: *common
+    image: ${MEDIAHUB_IMAGE_PREFIX:-ghcr.io/genguzzz/mediahub}-openlist:${MEDIAHUB_TAG:-latest}
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      OPENLIST_ADMIN_PASSWORD: ${OPENLIST_ADMIN_PASSWORD:?在 .env 里设置 OPENLIST_ADMIN_PASSWORD}
+      # 「OpenList 挂载路径=容器内目录」，分号分隔；与插件的 lib_ol_root / buffer_ol 默认值一致
+      OPENLIST_STORAGES: ${OPENLIST_STORAGES:-/media/媒体库=/media/library;/media/.mp115-buffer=/media/.mp115-buffer}
+    volumes:
+      - ${DATA_ROOT:-./data}/openlist:/opt/openlist/data
+      - ${DATA_ROOT:-./data}/media:/media
+      - shared:/shared
+    ports:
+      - "${OPENLIST_BIND:-127.0.0.1}:${OPENLIST_PORT:-5244}:5244"
+
+  emby:
+    <<: *common
+    image: ${EMBY_IMAGE:-emby/embyserver:latest}
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      UID: ${PUID:-1000}
+      GID: ${PGID:-1000}
+    volumes:
+      - ${DATA_ROOT:-./data}/emby:/config
+      # 库路径用 /media/library（插件 emby_lib_root 默认值），里面全是 strm
+      - ${DATA_ROOT:-./data}/media:/media
+    ports:
+      - "${EMBY_BIND:-127.0.0.1}:${EMBY_DIRECT_PORT:-8096}:8096"
+
+  ge2o:
+    <<: *common
+    image: ${MEDIAHUB_IMAGE_PREFIX:-ghcr.io/genguzzz/mediahub}-ge2o:${MEDIAHUB_TAG:-latest}
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      EMBY_HOST: http://emby:8096
+      OPENLIST_HOST: http://openlist:5244
+      OPENLIST_TOKEN: ${OPENLIST_TOKEN:-}
+      GE2O_API_SECRET: ${GE2O_API_SECRET:-}
+    volumes:
+      - shared:/shared:ro
+    depends_on: [openlist, emby]
+
+  flaresolverr:
+    <<: *common
+    profiles: [flaresolverr]
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+
+  qbittorrent:
+    <<: *common
+    profiles: [qbittorrent]
+    image: lscr.io/linuxserver/qbittorrent:latest
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      WEBUI_PORT: "8080"
+    volumes:
+      - ${DATA_ROOT:-./data}/qbittorrent:/config
+      - ${DATA_ROOT:-./data}/media:/media
+    ports:
+      - "${QB_BIND:-127.0.0.1}:${QB_PORT:-8080}:8080"
+      - "${QB_TORRENT_PORT:-6881}:6881"
+      - "${QB_TORRENT_PORT:-6881}:6881/udp"
+
+volumes:
+  shared:
