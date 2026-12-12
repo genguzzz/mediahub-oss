@@ -1,1 +1,0 @@
-import{aK as n,i as r,G as a}from"./index-DN5PWaj6.js";function c(t){const o=n({dir:r("ltr")});return a(()=>{var e;return(t==null?void 0:t.value)||((e=o.dir)==null?void 0:e.value)||"ltr"})}export{c as u};

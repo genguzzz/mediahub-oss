@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Play, Info, Star, Compass, Clapperboard, Library } from 'lucide-vue-next'
+import { ChevronLeft, ChevronRight, Play, Info, Star, Clapperboard, Library } from 'lucide-vue-next'
 import { embyImg, type EmbyBrief, type MediaBrief } from '../api'
 import { mediaUrl } from '../native'
 
@@ -25,12 +25,16 @@ const slides = computed(() => {
 const index = ref(0)
 const loaded = reactive(new Set<string>())
 const current = computed(() => slides.value[index.value])
+// Nothing is shown until both lists have arrived and the first backdrop has loaded (or failed): until then a
+// skeleton holds the space, so a slide never appears only to be replaced by another one.
+const shown = computed(() => !props.loading && !!current.value && (!current.value.image || loaded.has(current.value.to)))
+const failed = (to: string, e: Event) => { (e.target as HTMLImageElement).hidden = true; loaded.add(to) }
 watch(() => slides.value[0]?.to, () => { index.value = 0 })
 const move = (delta: number) => { index.value = (index.value + delta + slides.value.length) % slides.value.length }
 // Advance every 8 s while visible and not hovered; a manual move restarts the wait.
 const paused = ref(false)
 let timer = 0
-const arm = () => { clearInterval(timer); timer = window.setInterval(() => { if (!paused.value && !document.hidden && slides.value.length > 1) move(1) }, 8000) }
+const arm = () => { clearInterval(timer); timer = window.setInterval(() => { if (shown.value && !paused.value && !document.hidden && slides.value.length > 1) move(1) }, 8000) }
 watch(index, arm)
 onMounted(arm)
 onUnmounted(() => clearInterval(timer))
@@ -42,14 +46,14 @@ function swipe(e: TouchEvent) {
 </script>
 
 <template>
-  <section class="spot" aria-label="精选放映" @mouseenter="paused = true" @mouseleave="paused = false" @touchstart.passive="touch = $event.touches[0].clientX" @touchend.passive="swipe">
+  <section v-if="loading || slides.length" class="spot" :class="{ ready: shown }" :aria-busy="!shown" aria-label="精选放映" @mouseenter="paused = true" @mouseleave="paused = false" @touchstart.passive="touch = $event.touches[0].clientX" @touchend.passive="swipe">
     <!-- every backdrop stays mounted; the active one fades over the others -->
-    <img v-for="(s, i) in slides" v-show="s.image" :key="s.to" class="still" :class="{ on: i === index && loaded.has(s.to) }"
+    <img v-for="(s, i) in slides" v-show="s.image" :key="s.to" class="still" :class="{ on: shown && i === index && loaded.has(s.to) }"
       :src="s.image ? mediaUrl(s.image) : undefined" alt="" :fetchpriority="i === 0 ? 'high' : 'low'" :loading="i === 0 ? 'eager' : 'lazy'"
-      @load="loaded.add(s.to)" @error="($event.target as HTMLImageElement).hidden = true" />
+      @load="loaded.add(s.to)" @error="failed(s.to, $event)" />
     <div class="wash"></div>
     <Transition name="copy" mode="out-in">
-    <div v-if="current" :key="current.to" class="copy">
+    <div v-if="shown && current" :key="current.to" class="copy">
       <div class="kicker"><Clapperboard :size="16" />{{ current.label }}</div>
       <h1>{{ current.title }}</h1>
       <div class="details">
@@ -65,17 +69,15 @@ function swipe(e: TouchEvent) {
         </RouterLink>
       </div>
     </div>
-    <div v-else class="copy">
-      <div class="kicker"><Clapperboard :size="17" />私人影院</div>
-      <h1>{{ loading ? '正在准备放映' : '今晚看什么？' }}</h1>
-      <p>{{ loading ? '正在读取影片和观看进度…' : '浏览媒体库，或去发现页找一部新片。' }}</p>
-      <div class="actions">
-        <RouterLink to="/library" class="btn primary lg"><Library :size="18" />媒体库</RouterLink>
-        <RouterLink to="/discover" class="btn lg secondary"><Compass :size="18" />发现</RouterLink>
-      </div>
+    <div v-else class="copy" aria-hidden="true">
+      <div class="skel" style="height: 16px; width: 96px"></div>
+      <div class="skel title"></div>
+      <div class="skel" style="height: 16px; width: 60%"></div>
+      <div class="skel" style="height: 16px; width: 85%; margin-top: 16px"></div>
+      <div class="actions"><div class="skel pill"></div><div class="skel pill"></div></div>
     </div>
     </Transition>
-    <div v-if="slides.length > 1" class="controls">
+    <div v-if="shown && slides.length > 1" class="controls">
       <button v-for="(s,i) in slides" :key="s.to" class="dash" :class="{ active: i === index }" :aria-label="s.title" :aria-pressed="i === index" @click="index = i"></button>
       <button class="arrow hide-sm" aria-label="上一部" @click="move(-1)"><ChevronLeft /></button>
       <button class="arrow hide-sm" aria-label="下一部" @click="move(1)"><ChevronRight /></button>
@@ -84,9 +86,11 @@ function swipe(e: TouchEvent) {
 </template>
 
 <style scoped>
-.spot{position:relative;isolation:isolate;display:flex;align-items:center;min-height:clamp(425px,36vw,670px);padding:50px var(--gutter) 70px;background:var(--hero-base) url('/web/horizon.svg') 70% 51% / cover;overflow:hidden;color:var(--media-ink);touch-action:pan-y}
+.spot{position:relative;isolation:isolate;display:flex;align-items:center;min-height:clamp(425px,36vw,670px);padding:50px var(--gutter) 70px;background:var(--hero-base);overflow:hidden;color:var(--media-ink);touch-action:pan-y}
 .still,.wash{position:absolute;inset:0;width:100%;height:100%;z-index:-2;object-fit:cover;object-position:60% 34%}
 .still[hidden]{display:none}.still{opacity:0;transition:opacity var(--dur-slow) var(--ease-out),transform 9s linear;transform:scale(1.04)}.still.on{opacity:1;transform:scale(1)}
+.spot.ready{background:var(--hero-base) url('/web/horizon.svg') 70% 51% / cover}
+.skel.title{height:clamp(42px,4vw,78px);width:70%;margin:16px 0}.skel.pill{height:46px;width:132px;border-radius:24px}
 .wash{z-index:-1;background:linear-gradient(0deg,var(--bg-0),transparent 22%),var(--hero-wash)}
 .copy{width:min(48vw,620px)}
 .copy-leave-active{transition:opacity var(--dur-out) var(--ease-out)}
