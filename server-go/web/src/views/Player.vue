@@ -3,13 +3,14 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   ArrowLeft, Play, Pause, RotateCcw, RotateCw, Volume2, Volume1, VolumeX, Maximize, Minimize, PictureInPicture2,
-  Captions, Gauge, SlidersHorizontal, SkipForward, Check, LoaderCircle,
+  Captions, Gauge, SlidersHorizontal, SkipForward, Check, LoaderCircle, ListVideo,
 } from 'lucide-vue-next'
 import type HlsType from 'hls.js'
 import type JASSUBType from 'jassub'
-import { api, post, getToken, errText } from '../api'
+import { api, post, getToken, errText, embyImg } from '../api'
 import { apiUrl, mediaUrl } from '../native'
-import { takeLink } from '../player/warm'
+import { takeLink, warmLink } from '../player/warm'
+import Img from '../components/ui/Img.vue'
 import { size } from '../fmt'
 import { coalesceSeeks, realTime, rawSeek } from '../player/seek'
 import { route as pickRoute, hlsPath, streams, defaultAudio, streamLabel, TEXT_SUBS, type Route, type Source, type Stream } from '../player/plan'
@@ -44,7 +45,16 @@ const resumed = ref(0)
 // playback starts muted and a line above the bar turns the sound on.
 const autoMuted = ref(false)
 let resumedTimer = 0
-const nextId = ref('')
+// The series' episodes (for 选集 and the next episode), loaded once the item is known.
+type Ep = { id: string; name: string; episode?: number | null; season?: number | null; watched?: boolean; image?: any }
+const seasonList = ref<{ season: number; episodes: Ep[] }[]>([])
+const epSeason = ref(0)
+const allEps = computed(() => seasonList.value.flatMap(x => x.episodes))
+const nextId = computed(() => { const i = allEps.value.findIndex(e => e.id === it.value?.id); return i >= 0 ? allEps.value[i + 1]?.id || '' : '' })
+const shownEps = computed(() => seasonList.value.find(x => x.season === epSeason.value)?.episodes || [])
+const seasonLabel = (n: number) => (n === 0 ? '特别篇' : `第 ${n} 季`)
+const epList = ref<HTMLElement | null>(null)
+function chooseEp(id: string) { panel.value = ''; if (id !== it.value.id) router.replace(`/play/${id}`) }
 const srcIdx = ref(0)
 const audioIdx = ref<number | null>(null)
 const subIdx = ref<number | null>(null) // Emby stream index, null = off
@@ -71,7 +81,7 @@ const pipOk = typeof document !== 'undefined' && 'pictureInPictureEnabled' in do
 
 // chrome visibility
 const idle = ref(false)
-const panel = ref<'' | 'subs' | 'speed' | 'more'>('')
+const panel = ref<'' | 'eps' | 'subs' | 'speed' | 'more'>('') // type Panel
 const scrub = ref<number | null>(null)
 // Where a seek is going: the bar shows it from the click until the element reports that time, so the
 // playhead never falls back to the old position while the (coalesced) seek is in flight.
@@ -134,7 +144,31 @@ function showFlash(text: string, icon?: 'play' | 'pause') {
   clearTimeout(flashTimer)
   flashTimer = window.setTimeout(() => { flash.value = null }, 650)
 }
-const togglePanel = (p: typeof panel.value) => { panel.value = panel.value === p ? '' : p; poke() }
+// The control panels (选集, 音频和字幕, 播放速度, 播放设置) all behave alike: a mouse opens one by resting on its
+// button and closes it by leaving (a short grace, plus a bridge in CSS, covers the way up to the panel); touch
+// toggles it with a tap.
+type Panel = '' | 'eps' | 'subs' | 'speed' | 'more'
+let panelTimer = 0
+function openPanel(p: Panel) {
+  clearTimeout(panelTimer)
+  poke()
+  if (panel.value === p) return
+  panel.value = p
+  if (p === 'eps') {
+    epSeason.value = it.value.season ?? seasonList.value[0]?.season ?? 0
+    nextTick(() => { // the current episode in the middle of the list, without scrolling the page
+      const el = epList.value, c = el?.querySelector<HTMLElement>('.cur')
+      if (el && c) el.scrollTop = c.offsetTop - (el.clientHeight - c.offsetHeight) / 2
+    })
+  }
+}
+function hoverIn(p: Panel, e: PointerEvent) { if (e.pointerType === 'mouse') openPanel(p) }
+function hoverOut(e: PointerEvent) {
+  if (e.pointerType !== 'mouse') return
+  clearTimeout(panelTimer)
+  panelTimer = window.setTimeout(() => { panel.value = '' }, 300)
+}
+function tapPanel(p: Panel, e: MouseEvent) { if (panel.value !== p) openPanel(p); else if ((e as PointerEvent).pointerType !== 'mouse') panel.value = '' }
 
 // ---------- progress reporting (as the app's Emby user) ----------
 function report(event: string) {
@@ -487,10 +521,9 @@ onMounted(async () => {
   load(resume > 30 ? resume : 0)
   if (it.value.type === 'Episode' && it.value.seriesId) {
     api(`/v1/emby/item/${it.value.seriesId}`).then(r => {
-      const eps = (r.seasons || []).flatMap((s: any) => s.episodes)
-      const i = eps.findIndex((e: any) => e.id === it.value.id)
-      if (i >= 0 && eps[i + 1]) nextId.value = eps[i + 1].id
-    }).catch(e => console.warn('next episode:', errText(e)))
+      // Regular seasons first, 特别篇 last: 下一集 doesn't run into specials.
+      seasonList.value = (r.seasons || []).filter((x: any) => x.episodes?.length).sort((a: any, b: any) => (a.season || 1e9) - (b.season || 1e9))
+    }).catch(e => console.warn('episodes:', errText(e)))
   }
 })
 onBeforeUnmount(() => {
@@ -498,7 +531,7 @@ onBeforeUnmount(() => {
   clearSubs()
   teardown()
   undoSeek?.()
-  for (const t of [idleTimer, flashTimer, clickTimer, holdTimer, seekAccTimer, resumedTimer]) clearTimeout(t)
+  for (const t of [idleTimer, flashTimer, clickTimer, holdTimer, seekAccTimer, resumedTimer, panelTimer]) clearTimeout(t)
   clearInterval(stallTimer)
   clearInterval(upNextTimer)
   document.removeEventListener('keydown', onKey)
@@ -572,42 +605,66 @@ const back = () => (history.length > 1 ? router.back() : router.push('/library')
         <span class="time tnum hide-sm">{{ fmt(shownTime) }} / {{ fmt(dur) }}</span>
         <div class="mid ellipsis hide-sm">{{ title }}<span v-if="it.type === 'Episode'" class="dim"> · S{{ it.season }}:E{{ it.episode }}</span></div>
         <button v-if="nextId" class="ib" aria-label="下一集" title="下一集" @click="playNext"><SkipForward :size="28" fill="currentColor" /></button>
-        <div class="pw">
-          <button class="ib" :class="{ on: panel === 'subs' }" aria-label="音频和字幕" title="音频和字幕" @click="togglePanel('subs')"><Captions :size="28" /></button>
+        <div v-if="allEps.length > 1" class="pw" @pointerenter="hoverIn('eps', $event)" @pointerleave="hoverOut">
+          <button class="ib" :class="{ on: panel === 'eps' }" aria-label="选集" @click="tapPanel('eps', $event)"><ListVideo :size="28" /></button>
+          <Transition name="pop">
+            <div v-if="panel === 'eps'" class="panel eps"><section class="pc">
+              <h4>选集</h4>
+              <div v-if="seasonList.length > 1" class="chips">
+                <button v-for="x in seasonList" :key="x.season" :class="{ sel: x.season === epSeason }" @click="epSeason = x.season">{{ seasonLabel(x.season) }}</button>
+              </div>
+              <div ref="epList" class="pl">
+              <button v-for="e in shownEps" :key="e.id" class="epi" :class="{ cur: e.id === it.id }" @click="chooseEp(e.id)" @pointerenter="e.id !== it.id && warmLink(e.id)">
+                <span class="th"><Img :src="embyImg(e.image, 320)" ratio="16 / 9" /></span>
+                <span class="tx">
+                  <span class="n tnum">{{ e.episode != null ? `第 ${e.episode} 集` : '特别篇' }}<em v-if="e.id === it.id">正在播放</em><em v-else-if="e.watched" class="w">已看</em></span>
+                  <span class="t ellipsis">{{ e.name }}</span>
+                </span>
+              </button>
+              </div>
+            </section></div>
+          </Transition>
+        </div>
+        <div class="pw" @pointerenter="hoverIn('subs', $event)" @pointerleave="hoverOut">
+          <button class="ib" :class="{ on: panel === 'subs' }" aria-label="音频和字幕" @click="tapPanel('subs', $event)"><Captions :size="28" /></button>
           <Transition name="pop">
             <div v-if="panel === 'subs'" class="panel two">
-              <section>
+              <section class="pc">
                 <h4>音频</h4>
-                <button v-for="a in audios" :key="a.Index" class="opt" :class="{ sel: a.Index === curAudio }" @click="chooseAudio(a.Index)"><Check :size="16" class="ck" />{{ streamLabel(a) }}</button>
+                <div class="pl">
+                  <button v-for="a in audios" :key="a.Index" class="opt" :class="{ sel: a.Index === curAudio }" @click="chooseAudio(a.Index)"><Check :size="16" class="ck" /><span class="ellipsis">{{ streamLabel(a) }}</span></button>
+                </div>
                 <p v-if="audios.length > 1" class="hint">选择非默认音轨时将转码音频</p>
               </section>
-              <section>
+              <section class="pc">
                 <h4>字幕</h4>
+                <div class="pl">
                 <button class="opt" :class="{ sel: subIdx == null }" @click="chooseSub(null)"><Check :size="16" class="ck" />关闭</button>
                 <button v-for="s in subtitles" :key="s.Index" class="opt" :class="{ sel: s.Index === subIdx }" @click="chooseSub(s.Index)">
                   <Check :size="16" class="ck" /><span class="ellipsis">{{ streamLabel(s) }}</span>
                   <em v-if="IMAGE_SUBS.has(String(s.Codec).toLowerCase())">转码</em><em v-else-if="!s.IsExternal">内嵌</em>
                 </button>
-                <div class="sz"><span>大小</span><button v-for="x in [0.8, 1, 1.25, 1.5]" :key="x" :class="{ sel: subSize === x }" @click="setSubSize(x)">{{ SUB_SIZES[x] }}</button></div>
+                </div>
+                <div class="chips sz"><span>大小</span><button v-for="x in [0.8, 1, 1.25, 1.5]" :key="x" :class="{ sel: subSize === x }" @click="setSubSize(x)">{{ SUB_SIZES[x] }}</button></div>
               </section>
             </div>
           </Transition>
         </div>
-        <div class="pw">
-          <button class="ib" :class="{ on: panel === 'speed' }" aria-label="播放速度" title="播放速度" @click="togglePanel('speed')"><Gauge :size="28" /></button>
+        <div class="pw" @pointerenter="hoverIn('speed', $event)" @pointerleave="hoverOut">
+          <button class="ib" :class="{ on: panel === 'speed' }" aria-label="播放速度" @click="tapPanel('speed', $event)"><Gauge :size="28" /></button>
           <Transition name="pop">
-            <div v-if="panel === 'speed'" class="panel speed">
+            <div v-if="panel === 'speed'" class="panel speed"><section class="pc">
               <h4>播放速度</h4>
               <div class="sp">
                 <button v-for="s in SPEEDS" :key="s" :class="{ sel: s === rate }" @click="setRate(s)"><i />{{ s }}×</button>
               </div>
-            </div>
+            </section></div>
           </Transition>
         </div>
-        <div class="pw">
-          <button class="ib" :class="{ on: panel === 'more' }" aria-label="播放设置" title="播放设置" @click="togglePanel('more')"><SlidersHorizontal :size="26" /></button>
+        <div class="pw" @pointerenter="hoverIn('more', $event)" @pointerleave="hoverOut">
+          <button class="ib" :class="{ on: panel === 'more' }" aria-label="播放设置" @click="tapPanel('more', $event)"><SlidersHorizontal :size="26" /></button>
           <Transition name="pop">
-            <div v-if="panel === 'more'" class="panel more">
+            <div v-if="panel === 'more'" class="panel more"><section class="pc"><div class="pl">
               <h4>画面</h4>
               <button class="opt" :class="{ sel: fit === 'contain' }" @click="fit = 'contain'"><Check :size="16" class="ck" />完整显示</button>
               <button class="opt" :class="{ sel: fit === 'cover' }" @click="fit = 'cover'"><Check :size="16" class="ck" />铺满屏幕</button>
@@ -620,7 +677,7 @@ const back = () => (history.length > 1 ? router.back() : router.push('/library')
               <button class="opt" :class="{ sel: forceTranscode }" @click="setTranscode(true)"><Check :size="16" class="ck" />转码播放</button>
               <p class="hint">{{ routeText }}<br>{{ describe }}</p>
               <p v-if="!info.report" class="hint">服务端没有登录 Emby 用户，不记录播放进度。</p>
-            </div>
+            </div></section></div>
           </Transition>
         </div>
         <button v-if="pipOk" class="ib hide-sm" aria-label="画中画" title="画中画" @click="togglePip"><PictureInPicture2 :size="26" /></button>
@@ -698,23 +755,53 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
 
 /* panels (popovers above the row) */
 .pw { position: relative; }
-.panel { position: absolute; right: -8px; bottom: 60px; z-index: 6; padding: 18px; border-radius: var(--radius-lg); background: var(--media-panel); border: 1px solid var(--media-line); box-shadow: var(--media-shadow); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); max-height: min(70vh, 520px); overflow: auto; }
-.panel h4 { margin: 0 0 8px; font-size: var(--fs-lg); font-weight: 700; }
-.panel h4:not(:first-child) { margin-top: 16px; }
-.panel.two { display: grid; grid-template-columns: 220px 260px; gap: 28px; }
-.panel.more { width: 280px; }
-.opt { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 8px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--media-ink-2); font-size: var(--fs-md); text-align: left; cursor: pointer; }
+.panel {
+  position: absolute; right: -6px; bottom: calc(100% + 14px); z-index: 6; display: flex;
+  /* never taller than the space above the controls, leaving the title bar clear */
+  max-height: min(460px, calc(100vh - 200px)); padding: 14px 8px 10px; overflow: hidden;
+  border-radius: var(--radius-lg); background: var(--media-panel); border: 1px solid var(--media-line); box-shadow: var(--media-shadow);
+  backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); transform-origin: calc(100% - 30px) 100%;
+}
+/* an invisible strip over the gap to the button, so moving up into a panel doesn't count as leaving */
+.pw:has(> .panel)::after { content: ''; position: absolute; left: 0; right: 0; bottom: 100%; height: 16px; }
+.pc { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
+.pc + .pc { margin-left: 8px; padding-left: 8px; border-left: 1px solid var(--media-line); }
+.panel h4 { flex: none; margin: 0 0 6px; padding: 0 10px; font-size: var(--fs-lg); font-weight: 700; }
+.pl h4 { margin-top: 14px; }
+.pl h4:first-child { margin-top: 0; }
+/* the list scrolls; the heading above and the controls below stay put */
+.pl { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--media-line) transparent; }
+.pl::-webkit-scrollbar { width: 6px; }
+.pl::-webkit-scrollbar-thumb { background: var(--media-line); border-radius: 3px; }
+.panel.two { width: min(600px, calc(100vw - 32px)); }
+.panel.two .pc:first-child { flex-grow: 0.8; }
+.panel.more { width: 300px; }
+.panel.eps { width: min(420px, calc(100vw - 32px)); }
+.panel.speed { width: min(480px, calc(100vw - 32px)); }
+.chips { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 10px; margin-bottom: 8px; font-size: var(--fs-sm); color: var(--media-ink-2); }
+.chips button { padding: 4px 10px; border-radius: var(--radius-pill); border: 1px solid var(--media-line); background: none; color: var(--media-ink-2); font: inherit; cursor: pointer; transition: background var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast); }
+.chips button:hover { color: var(--media-ink); border-color: var(--media-ink-3); }
+.chips button.sel { background: var(--media-ink); color: #000; border-color: transparent; }
+.chips.sz { margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--media-line); }
+.chips.sz span { margin-right: 4px; }
+.epi { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px 10px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--media-ink-2); text-align: left; cursor: pointer; }
+.epi:hover { background: var(--media-glass-hover); color: var(--media-ink); }
+.epi.cur { background: var(--media-glass-hover); color: var(--media-ink); }
+.epi .th { flex: none; width: 128px; aspect-ratio: 16 / 9; border-radius: var(--radius-xs); overflow: hidden; background: var(--media-track); }
+.epi .tx { display: grid; gap: 4px; min-width: 0; }
+.epi .n { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--media-ink-3); }
+.epi.cur .n { color: var(--accent); font-weight: 600; }
+.epi .n em { font-style: normal; font-size: var(--fs-xs); padding: 1px 6px; border-radius: var(--radius-xs); border: 1px solid currentColor; }
+.epi .n em.w { color: var(--media-ink-3); }
+.epi .t { font-size: var(--fs-md); font-weight: 600; }
+.opt { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; padding: 9px 10px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--media-ink-2); font-size: var(--fs-md); text-align: left; cursor: pointer; }
 .opt:hover { background: var(--media-glass-hover); color: var(--media-ink); }
 .opt .ck { flex: none; visibility: hidden; color: var(--accent); }
 .opt.sel { color: var(--media-ink); font-weight: 600; }
 .opt.sel .ck { visibility: visible; }
-.opt em { margin-left: auto; font-style: normal; font-size: var(--fs-xs); color: var(--media-ink-3); border: 1px solid var(--media-line); padding: 1px 6px; border-radius: var(--radius-xs); }
-.hint { margin: 10px 0 0; font-size: var(--fs-xs); color: var(--media-ink-3); line-height: 1.6; }
-.sz { display: flex; align-items: center; gap: 6px; margin-top: 12px; font-size: var(--fs-sm); color: var(--media-ink-2); }
-.sz button { padding: 4px 10px; border-radius: var(--radius-pill); border: 1px solid var(--media-line); background: none; color: var(--media-ink-2); cursor: pointer; }
-.sz button.sel { background: var(--media-ink); color: #000; border-color: transparent; }
-.panel.speed { width: min(520px, 86vw); }
-.sp { display: flex; justify-content: space-between; position: relative; padding-top: 6px; }
+.opt em { flex: none; margin-left: auto; font-style: normal; font-size: var(--fs-xs); color: var(--media-ink-3); border: 1px solid var(--media-line); padding: 1px 6px; border-radius: var(--radius-xs); }
+.hint { flex: none; margin: 10px 10px 0; font-size: var(--fs-xs); color: var(--media-ink-3); line-height: 1.6; }
+.sp { display: flex; justify-content: space-between; position: relative; padding: 6px 10px 4px; }
 .sp::before { content: ''; position: absolute; left: 14px; right: 14px; top: 15px; height: 2px; background: var(--media-track); }
 .sp button { position: relative; display: grid; justify-items: center; gap: 10px; border: 0; background: none; color: var(--media-ink-2); font-size: var(--fs-sm); cursor: pointer; }
 .sp i { width: 12px; height: 12px; border-radius: 50%; background: var(--media-ink-3); transition: transform var(--dur-fast); }
@@ -740,6 +827,8 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
 
 .pop-enter-active, .pop-leave-active { transition: opacity var(--dur-in) var(--ease-out), transform var(--dur-in) var(--ease-out); }
 .pop-enter-from, .pop-leave-to { opacity: 0; transform: translateY(6px) scale(0.98); }
+.panel.pop-enter-from, .panel.pop-leave-to { transform: translateY(8px) scale(0.94); }
+.panel.pop-leave-active { transition-duration: var(--dur-fast); }
 .flash.pop-enter-from, .flash.pop-leave-to, .card.pop-enter-from, .card.pop-leave-to { transform: translate(-50%, -50%) scale(0.92); }
 
 @media (max-width: 700px) {
@@ -751,9 +840,9 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
   .ib :deep(svg) { width: 24px; height: 24px; }
   .vr { display: none; }
   .mid { flex: 1; visibility: hidden; }
-  .panel { position: fixed; left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom)); }
-  .panel.two { grid-template-columns: 1fr 1fr; gap: 16px; }
-  .panel.more, .panel.speed { width: auto; }
+  .panel { position: fixed; left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom)); max-height: calc(100vh - 160px); }
+  .panel.more, .panel.speed, .panel.eps, .panel.two { width: auto; }
+  .epi .th { width: 104px; }
   .cues.lift { bottom: 110px; }
   .card.next { right: 14px; bottom: 110px; }
 }
