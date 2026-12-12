@@ -67,7 +67,7 @@ func (s *S) home(w http.ResponseWriter, r *http.Request) (any, error) {
 			return
 		}
 		for _, it := range data.Items {
-			if !adult && inAdultLib(it.Path) {
+			if !adult && s.adultItem(ctx, it) {
 				continue
 			}
 			t := homeTitle{embyBriefT: embyBrief(it), Overview: it.Overview, Genres: it.Genres, Rating: it.CommunityRating, Minutes: it.RunTimeTicks / 600000000}

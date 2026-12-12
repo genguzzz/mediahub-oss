@@ -2,14 +2,18 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/url"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -71,6 +75,36 @@ func lastRunes(s string, n int) string {
 var adultLibs = []string{"AV", "里番"}
 
 func isAdultLib(name string) bool { return name == "AV" || name == "里番" }
+
+// adultItem: an AV / 里番 item. Most items carry their file path; a collection (BoxSet) has none (Emby keeps
+// it in its own data folder), so it is judged by its first item, remembered for 10 minutes. A failed lookup
+// counts as adult: hiding a collection is the safe side.
+type adultMark struct {
+	at    time.Time
+	adult bool
+}
+
+var boxSetAdult sync.Map // BoxSet id → adultMark
+
+func (s *S) adultItem(ctx context.Context, it emby.Item) bool {
+	if inAdultLib(it.Path) {
+		return true
+	}
+	if it.Type != "BoxSet" {
+		return false
+	}
+	if m, ok := boxSetAdult.Load(it.ID); ok && time.Since(m.(adultMark).at) < 10*time.Minute {
+		return m.(adultMark).adult
+	}
+	res, err := s.Emby.Items(ctx, url.Values{"ParentId": {it.ID}, "Recursive": {"true"}, "IncludeItemTypes": {"Movie,Episode,Video"}, "Limit": {"1"}, "Fields": {"Path"}})
+	if err != nil {
+		slog.Warn("collection adult check failed, hiding it", "mod", "emby", "id", it.ID, "err", err)
+		return true
+	}
+	adult := len(res.Items) > 0 && inAdultLib(res.Items[0].Path)
+	boxSetAdult.Store(it.ID, adultMark{time.Now(), adult})
+	return adult
+}
 
 // inAdultLib: the item's path is inside an AV / 里番 library.
 func inAdultLib(p string) bool {

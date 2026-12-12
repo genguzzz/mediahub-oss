@@ -159,7 +159,7 @@ func (s *S) embyLatest(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	items := make([]embyBriefT, 0, len(all))
 	for _, i := range all {
-		if !adult && inAdultLib(i.Path) {
+		if !adult && s.adultItem(r.Context(), i) {
 			continue
 		}
 		items = append(items, embyBrief(i))
@@ -235,7 +235,7 @@ func (s *S) embyPlayed(w http.ResponseWriter, r *http.Request) (any, error) {
 	seen := map[string]bool{}
 	rows := []playedRow{}
 	for _, h := range all {
-		if (!adult && inAdultLib(h.i.Path)) || seen[h.i.ID] {
+		if (!adult && s.adultItem(r.Context(), h.i)) || seen[h.i.ID] {
 			continue
 		}
 		seen[h.i.ID] = true
@@ -311,7 +311,7 @@ func (s *S) embyItems(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	items := []embyBriefT{}
 	for _, i := range res.Items {
-		if noAdult && inAdultLib(i.Path) {
+		if noAdult && s.adultItem(r.Context(), i) {
 			continue
 		}
 		items = append(items, embyBrief(i))
@@ -446,7 +446,7 @@ func (s *S) embyActivity(ctx context.Context) (map[string]any, error) {
 			slog.Warn("emby activity item paths failed", "mod", "emby", "err", err)
 		} else {
 			for _, i := range res.Items {
-				if inAdultLib(i.Path) {
+				if s.adultItem(ctx, i) {
 					adult[i.ID] = true
 				}
 			}
