@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   ArrowLeft, Play, Pause, RotateCcw, RotateCw, Volume2, Volume1, VolumeX, Maximize, Minimize, PictureInPicture2,
-  Captions, Gauge, SlidersHorizontal, SkipForward, Check, LoaderCircle, ListVideo,
+  Captions, Gauge, SlidersHorizontal, SkipForward, Check, LoaderCircle, ListVideo, ChevronRight,
 } from 'lucide-vue-next'
 import type HlsType from 'hls.js'
 import type JASSUBType from 'jassub'
@@ -14,7 +14,12 @@ import Img from '../components/ui/Img.vue'
 import { size } from '../fmt'
 import { coalesceSeeks, realTime, rawSeek } from '../player/seek'
 import { route as pickRoute, hlsPath, streams, defaultAudio, streamLabel, TEXT_SUBS, type Route, type Source, type Stream } from '../player/plan'
-import { assSupported, pickCjkFont, renderAss } from '../player/ass'
+import { assSupported, pickCjkFont, renderAss, setAssOffset } from '../player/ass'
+import { shiftCues, useSubOffset } from '../player/subOffset'
+import { toVtt } from '../player/subText'
+import { toast } from '../store'
+import OnlineSubs, { type OnlinePick } from '../components/player/OnlineSubs.vue'
+import SubTiming from '../components/player/SubTiming.vue'
 
 /**
  * Player. /v1/embyadmin/play/{id} → direct play when the browser can decode the file (the <video> follows the
@@ -65,6 +70,12 @@ const subBusy = ref('')
 const subNote = ref('')
 const subSize = ref(Number(localStorage.getItem('mh_sub_size')) || 1)
 const cueHtml = ref<string[]>([])
+// 在线字幕 (components/player/OnlineSubs.vue): the panel's second view, and the online file being shown
+const subView = ref<'main' | 'online'>('main')
+const online = ref<OnlinePick | null>(null)
+const onlineBusy = ref('')
+let textTrack: TextTrack | null = null
+let blobUrl = ''
 const fit = ref<'contain' | 'cover'>('contain')
 
 // playback state mirrored from the element
@@ -166,7 +177,8 @@ function hoverIn(p: Panel, e: PointerEvent) { if (e.pointerType === 'mouse') ope
 function hoverOut(e: PointerEvent) {
   if (e.pointerType !== 'mouse') return
   clearTimeout(panelTimer)
-  panelTimer = window.setTimeout(() => { panel.value = '' }, 300)
+  // typing in 在线字幕's search keeps the panel open
+  panelTimer = window.setTimeout(() => { if (!(document.activeElement instanceof HTMLInputElement && root.value?.querySelector('.panel')?.contains(document.activeElement))) panel.value = '' }, 300)
 }
 function tapPanel(p: Panel, e: MouseEvent) { if (panel.value !== p) openPanel(p); else if ((e as PointerEvent).pointerType !== 'mouse') panel.value = '' }
 
@@ -268,6 +280,25 @@ function clearSubs() {
   vttUrl.value = ''
   cueHtml.value = []
   subNote.value = ''
+  textTrack = null
+  online.value = null
+  if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = '' }
+}
+// 字幕时间偏移 (player/subOffset.ts): applied live to the ASS renderer and the text cues, remembered per item
+const { offset: subOffset, nudge: nudgeSubs, reset: resetSubOffset } = useSubOffset(() => props.id, applySubOffset, t => { showFlash(t); poke() })
+function applySubOffset(o: number) {
+  if (ass) setAssOffset(ass, o, !!video.value?.paused)
+  if (textTrack) { shiftCues(textTrack, o); paintCues() }
+}
+function paintCues() {
+  const t = textTrack, el = video.value
+  if (!t || !el) return
+  const now = el.currentTime
+  cueHtml.value = Array.from(t.cues || []).filter(c => c.startTime <= now && c.endTime > now).map(c => {
+    const box = document.createElement('div')
+    box.appendChild((c as VTTCue).getCueAsHTML())
+    return box.innerHTML
+  })
 }
 const subPath = (m: Stream, ext: string) => mediaUrl(`/emby/Videos/${it.value.id}/${src.value.Id}/Subtitles/${m.Index}/Stream.${ext}`)
 
@@ -289,7 +320,7 @@ async function chooseSub(index: number | null) {
       subBusy.value = slow || '正在加载字幕'
       try {
         const fonts = streams(src.value, 'Attachment').filter(a => a.DeliveryUrl).map(a => mediaUrl('/emby' + a.DeliveryUrl!.replace(/[?&]api_key=[^&]*/i, '')))
-        const inst = await renderAss(video.value!, subPath(m, 'ass'), fonts, cjk)
+        const inst = await renderAss(video.value!, subPath(m, 'ass'), fonts, cjk, subOffset.value)
         if (subIdx.value !== index) { inst.destroy(); return }
         ass = inst
       } catch (e) { console.warn('ASS render failed, using text', e); subNote.value = '特效字幕加载失败，按纯文本显示'; vttUrl.value = subPath(m, 'vtt') }
@@ -305,6 +336,8 @@ function onTrackLoad(e: Event) {
   subBusy.value = ''
   const t = (e.target as HTMLTrackElement).track
   t.mode = 'hidden'
+  textTrack = t
+  if (subOffset.value) { shiftCues(t, subOffset.value); paintCues() }
   t.oncuechange = () => {
     const out: string[] = []
     for (const c of Array.from(t.activeCues || [])) {
@@ -316,6 +349,44 @@ function onTrackLoad(e: Event) {
   }
 }
 function onTrackError() { subBusy.value = ''; subNote.value = '未能加载字幕'; vttUrl.value = '' }
+// An online subtitle (/v1/subs/file?path=<source>): ASS through the ASS renderer when it can, everything else as
+// WebVTT for the cue renderer (converted here: the <track> reads only WebVTT).
+async function chooseOnline(o: OnlinePick) {
+  if (onlineBusy.value) return
+  const wasBurn = subIdx.value != null && IMAGE_SUBS.has(String(subtitles.value.find(x => x.Index === subIdx.value)?.Codec).toLowerCase())
+  const url = mediaUrl(`/v1/subs/file?path=${encodeURIComponent(o.source)}`)
+  const fmt = o.format.toLowerCase()
+  onlineBusy.value = o.source
+  try {
+    let inst: JASSUBType | null = null
+    let vtt = ''
+    let note = ''
+    if ((fmt === 'ass' || fmt === 'ssa') && assSupported()) {
+      if (cjk === undefined) cjk = await pickCjkFont()
+      if (cjk) {
+        try { inst = await renderAss(video.value!, url, [], cjk, subOffset.value) } catch (e) { console.warn('online ASS render failed, using text', e); note = '特效字幕加载失败，按纯文本显示' }
+      } else note = '没有字体权限，特效字幕按纯文本显示'
+    }
+    if (!inst) {
+      const r = await fetch(url)
+      if (!r.ok) throw new Error(r.status === 413 ? '字幕文件太大' : `HTTP ${r.status}`)
+      vtt = toVtt(await r.text())
+    }
+    if (!alive) { inst?.destroy(); return }
+    subIdx.value = null
+    clearSubs()
+    if (wasBurn) reload()
+    online.value = o
+    subNote.value = note
+    if (inst) ass = inst
+    else { blobUrl = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' })); vttUrl.value = blobUrl }
+    toast(`已加载字幕：${o.name}`)
+  } catch (e) {
+    console.warn('online subtitle failed', o.source, errText(e))
+    toast(`未能加载字幕：${errText(e)}`, true)
+  } finally { onlineBusy.value = '' }
+}
+watch(panel, p => { if (p !== 'subs') subView.value = 'main' })
 function pickDefaultSub() {
   // Only external tracks automatically: an embedded track makes Emby read the whole file from 115.
   const ext = subtitles.value.filter(m => m.IsExternal && TEXT_SUBS.has(String(m.Codec).toLowerCase()))
@@ -628,7 +699,10 @@ const back = () => (history.length > 1 ? router.back() : router.push('/library')
         <div class="pw" @pointerenter="hoverIn('subs', $event)" @pointerleave="hoverOut">
           <button class="ib" :class="{ on: panel === 'subs' }" aria-label="音频和字幕" @click="tapPanel('subs', $event)"><Captions :size="28" /></button>
           <Transition name="pop">
-            <div v-if="panel === 'subs'" class="panel two">
+            <div v-if="panel === 'subs'" class="panel two" :class="{ online: subView === 'online' }">
+              <Transition :name="subView === 'online' ? 'sv-in' : 'sv-out'" mode="out-in">
+              <OnlineSubs v-if="subView === 'online'" :item-id="it.id" :item="it" :current="online?.source || ''" :loading="onlineBusy" @pick="chooseOnline" @back="subView = 'main'" />
+              <div v-else class="pv">
               <section class="pc">
                 <h4>音频</h4>
                 <div class="pl">
@@ -637,16 +711,20 @@ const back = () => (history.length > 1 ? router.back() : router.push('/library')
                 <p v-if="audios.length > 1" class="hint">选择非默认音轨时将转码音频</p>
               </section>
               <section class="pc">
-                <h4>字幕</h4>
+                <h4 class="hh">字幕<button class="hl" @click="subView = 'online'">在线字幕<ChevronRight :size="16" /></button></h4>
                 <div class="pl">
-                <button class="opt" :class="{ sel: subIdx == null }" @click="chooseSub(null)"><Check :size="16" class="ck" />关闭</button>
+                <button class="opt" :class="{ sel: subIdx == null && !online }" @click="chooseSub(null)"><Check :size="16" class="ck" />关闭</button>
+                <button v-if="online" class="opt sel" :title="online.name" @click="subView = 'online'"><Check :size="16" class="ck" /><span class="ellipsis">{{ online.name }}</span><em>在线</em></button>
                 <button v-for="s in subtitles" :key="s.Index" class="opt" :class="{ sel: s.Index === subIdx }" @click="chooseSub(s.Index)">
                   <Check :size="16" class="ck" /><span class="ellipsis">{{ streamLabel(s) }}</span>
                   <em v-if="IMAGE_SUBS.has(String(s.Codec).toLowerCase())">转码</em><em v-else-if="!s.IsExternal">内嵌</em>
                 </button>
                 </div>
                 <div class="chips sz"><span>大小</span><button v-for="x in [0.8, 1, 1.25, 1.5]" :key="x" :class="{ sel: subSize === x }" @click="setSubSize(x)">{{ SUB_SIZES[x] }}</button></div>
+                <SubTiming :offset="subOffset" @nudge="nudgeSubs" @reset="resetSubOffset" />
               </section>
+              </div>
+              </Transition>
             </div>
           </Transition>
         </div>
@@ -774,6 +852,15 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
 .pl::-webkit-scrollbar { width: 6px; }
 .pl::-webkit-scrollbar-thumb { background: var(--media-line); border-radius: 3px; }
 .panel.two { width: min(600px, calc(100vw - 32px)); }
+/* 音频和字幕: the two lists, or 在线字幕 sliding in over them at the panel's full height */
+.panel.two.online { height: min(460px, calc(100vh - 200px)); }
+.pv { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
+.panel h4.hh { display: flex; align-items: center; gap: 8px; }
+.hl { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; border: 0; background: none; padding: 2px 0 2px 6px; color: var(--accent); font: inherit; font-size: var(--fs-sm); font-weight: 600; cursor: pointer; }
+.hl:hover { text-decoration: underline; }
+.sv-in-enter-active, .sv-in-leave-active, .sv-out-enter-active, .sv-out-leave-active { transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
+.sv-in-enter-from, .sv-out-leave-to { opacity: 0; transform: translateX(24px); }
+.sv-in-leave-to, .sv-out-enter-from { opacity: 0; transform: translateX(-24px); }
 .panel.two .pc:first-child { flex-grow: 0.8; }
 .panel.more { width: 300px; }
 .panel.eps { width: min(420px, calc(100vw - 32px)); }
@@ -841,6 +928,7 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
   .vr { display: none; }
   .mid { flex: 1; visibility: hidden; }
   .panel { position: fixed; left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom)); max-height: calc(100vh - 160px); }
+  .panel.two.online { height: calc(100vh - 160px); }
   .panel.more, .panel.speed, .panel.eps, .panel.two { width: auto; }
   .epi .th { width: 104px; }
   .cues.lift { bottom: 110px; }

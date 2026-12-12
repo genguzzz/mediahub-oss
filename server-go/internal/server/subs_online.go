@@ -27,9 +27,9 @@ func (s *S) registerOnlineSubs(mux *http.ServeMux) {
 var animeDir = regexp.MustCompile(`(?i)/(动漫|动画|番剧|anime)/`)
 var animeGenre = regexp.MustCompile(`(?i)动画|Animation|Anime`)
 
-// subsSearch: GET /v1/subs/search?q&embyId&season&episode → {query, season, episode, results, errors}. With an
-// Emby id the names (series or film, its original title), season / episode, runtime, year and the anime flag come
-// from the item; q (when given) is searched first.
+// subsSearch: GET /v1/subs/search?q&embyId&season&episode → {query, names, runtimeSec, season, episode, results,
+// errors}. With an Emby id the names (series or film, its original title), season / episode, runtime, year and the
+// anime flag come from the item; q (when given) is searched first.
 func (s *S) subsSearch(w http.ResponseWriter, r *http.Request) (any, error) {
 	q := httpx.Query(r)
 	text := strings.TrimSpace(q.Get("q"))
@@ -63,6 +63,8 @@ func (s *S) subsSearch(w http.ResponseWriter, r *http.Request) (any, error) {
 	key, _ := json.Marshal(query)
 	type answer struct {
 		Query   string             `json:"query"`
+		Names   []string           `json:"names"`      // every name searched (the web player shows the original title)
+		Runtime int                `json:"runtimeSec"` // 0 = unknown
 		Season  *int               `json:"season"`
 		Episode *int               `json:"episode"`
 		Results []subsearch.Result `json:"results"`
@@ -75,7 +77,7 @@ func (s *S) subsSearch(w http.ResponseWriter, r *http.Request) (any, error) {
 		defer cancel()
 		res, errs := s.Online.Search(ctx, query)
 		slog.Info("online subtitles searched", "mod", "subs", "query", query.Names[0], "results", len(res), "failed", len(errs))
-		return answer{query.Names[0], query.Season, query.Episode, res, errs}, nil
+		return answer{query.Names[0], query.Names, query.RuntimeSec, query.Season, query.Episode, res, errs}, nil
 	})
 	if len(a.Errors) > 0 {
 		cache.Forget(ck) // a source that failed is asked again next time
