@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/genguzzz/mediahub-oss/server-go/internal/config"
 	"log/slog"
 	"net/http"
 	"os"
@@ -1000,6 +1001,49 @@ func (s *S) runHealth(ctx context.Context) map[string]any {
 		}
 		add("no_poster", "缺海报", miss, "info", "在 Emby 详情里「识别」或长按反馈")
 	}
+	// strm that clients cannot open: Emby's stored stream URL (what go-emby2openlist redirects the client to)
+	// pointing at an internal address, e.g. after OPENLIST_PUBLIC was left at the container name
+	var unplayable []map[string]any
+	if why := s.Cfg.OpenListPublicProblem(); why != "" {
+		unplayable = append(unplayable, map[string]any{"id": "config", "title": "配置", "detail": why})
+	}
+	if s.Emby.Configured() {
+		byWhy := map[string]int{}
+		for start := 0; start < 100000; start += 2000 {
+			var r struct {
+				Items []struct {
+					Id, Name, SeriesName, SeriesId string
+					MediaSources                   []struct{ Path string }
+				}
+			}
+			if err := s.Emby.Get(ctx, "/Items", map[string][]string{"Recursive": {"true"}, "IncludeItemTypes": {"Movie,Episode,Video"}, "Fields": {"MediaSources"},
+				"EnableImages": {"false"}, "StartIndex": {strconv.Itoa(start)}, "Limit": {"2000"}}, &r); err != nil {
+				errs = append(errs, "Emby："+err.Error())
+				break
+			}
+			for _, it := range r.Items {
+				if len(it.MediaSources) == 0 || !strings.HasPrefix(it.MediaSources[0].Path, "http") {
+					continue
+				}
+				why := config.InternalURL(it.MediaSources[0].Path)
+				if why == "" {
+					continue
+				}
+				// one row per series: a season of bad strm is one problem
+				id, title := it.Id, it.Name
+				if it.SeriesId != "" {
+					id, title = it.SeriesId, it.SeriesName
+				}
+				if byWhy[id]++; byWhy[id] == 1 {
+					unplayable = append(unplayable, map[string]any{"id": id, "title": title, "detail": "strm 地址" + why, "emby": id})
+				}
+			}
+			if len(r.Items) < 2000 {
+				break
+			}
+		}
+	}
+	add("strm_internal", "strm 地址客户端打不开", unplayable, "error", "Emby 里能看到但 iPhone 和 Emby 客户端都播不了；改好 OPENLIST_PUBLIC 后重新生成这些条目的 strm，再在 Emby 里刷新")
 	total := 0
 	for _, c := range checks {
 		if c["severity"] != "info" {

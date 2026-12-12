@@ -39,6 +39,8 @@ iPhone 影库 / 浏览器 ──HTTPS──▶ mediahub (Go, :8793)
 | `internal/web` | 内置 Web 界面、`/emby/*` 反代、Emby 管理接口 `/v1/embyadmin/*` | 新增 |
 | `internal/server` | `/v1` 核心路由（概览、媒体、发现、搜索、入库、订阅、Emby、健康、统计、反馈、日志…） | `server.ts` |
 
+**strm 地址**：strm 里写的是 `OPENLIST_PUBLIC` + `/d/<路径>`。Emby 把这个地址交给播放端（经 go-emby2openlist 307 到 iPhone、电视、Emby 网页），所以它必须能从外面打开（公网网关，如 `https://emby.example.com:8920`），不能是容器名、localhost 或内网地址。2026-12-12 迁移时它被留成了容器名，当天新入库的 24 个 strm 在所有客户端都播不了。现在：入库写 strm 前检查，是内部地址就不写、任务失败并说明原因；启动时记一条错误日志；健康检查 `strm_internal` 按 Emby 存的播放地址找出客户端打不开的条目。
+
 不再依赖 MoviePilot：每一项原来的依赖换成了什么、去掉和新增的配置、还没移植的插件功能，见 [docs/moviepilot-removal.md](docs/moviepilot-removal.md)。
 
 ## 数据

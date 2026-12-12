@@ -37,6 +37,11 @@ func main() {
 		slog.Error("config", "err", err)
 		os.Exit(1)
 	}
+	if why := cfg.OpenListPublicProblem(); why != "" && cfg.OpenListURL != "" {
+		// not fatal (browsing and the web player still work), but every strm written now would fail on clients:
+		// ingest refuses to write them, and 健康检查 lists it
+		slog.Error("config: strm would be unplayable on clients", "why", why)
+	}
 	cache.Load(cfg.DataDir)
 	st, err := store.Open(cfg.DataDir)
 	if err != nil {

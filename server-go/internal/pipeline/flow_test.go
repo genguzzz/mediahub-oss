@@ -175,3 +175,13 @@ func TestRetarget(t *testing.T) {
 		t.Fatalf("no new strm: %v", w.List("/library"))
 	}
 }
+
+// A strm with an internal base (a container name, as left once by a migration) plays on no client: not written.
+func TestStrmRefusesInternalBase(t *testing.T) {
+	p, w := newFlow(t)
+	p.d.OL = clients.NewOpenList(w.OpenList.URL, "admin", "pass", "http://emby-openlist:5244")
+	err := p.writeStrm(context.Background(), "/library/电影/X (2025)/X (2025).strm", "/115/Emby/X/x.mkv")
+	if err == nil || !strings.Contains(err.Error(), "OPENLIST_PUBLIC") {
+		t.Fatalf("want a refusal naming OPENLIST_PUBLIC, got %v", err)
+	}
+}

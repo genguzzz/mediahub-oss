@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/genguzzz/mediahub-oss/server-go/internal/clients"
+	"github.com/genguzzz/mediahub-oss/server-go/internal/config"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/policy"
 )
 
@@ -16,6 +17,11 @@ func (p *Pipeline) writeStrm(ctx context.Context, stub, remote string) error {
 	u, err := p.d.OL.SignURL(ctx, remote, true)
 	if err != nil {
 		return err
+	}
+	// a strm only this host can open plays nowhere else: refuse it (the task fails as strm-failed and says why)
+	// rather than write files that look fine in Emby and fail on every client
+	if why := config.InternalURL(u); why != "" {
+		return fmt.Errorf("strm 地址%s，iPhone 和 Emby 客户端打不开：把 OPENLIST_PUBLIC 改成外部能访问的地址，再重新生成 strm", why)
 	}
 	return p.d.OL.Put(ctx, stub, []byte(u))
 }
