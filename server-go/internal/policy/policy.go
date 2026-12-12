@@ -404,11 +404,16 @@ func Score(f Features, kind string, p *Policy, needEps int, epMinutes float64) (
 		}
 		add(tag, true, fmt.Sprintf("每集%.1fG", per))
 	} else {
-		gb := f.SizeGB
+		// The bounds are for a feature film; a short one (a short film, a special) needs proportionally less, so
+		// below 90 minutes they shrink with the runtime (Piper, 6 min: 2 GB minimum → 0.1 GB).
+		gb, k := f.SizeGB, 1.0
+		if epMinutes > 0 && epMinutes < 90 {
+			k = epMinutes / 120
+		}
 		tag := "size_bad"
-		if p.Movie.IdealGB[0] <= gb && gb <= p.Movie.IdealGB[1] {
+		if p.Movie.IdealGB[0]*k <= gb && gb <= p.Movie.IdealGB[1]*k {
 			tag = "size_ideal"
-		} else if p.Movie.MinGB <= gb && gb <= p.Movie.MaxGB {
+		} else if p.Movie.MinGB*k <= gb && gb <= p.Movie.MaxGB {
 			tag = "size_ok"
 		}
 		add(tag, true, fmt.Sprintf("%.1fG", gb))

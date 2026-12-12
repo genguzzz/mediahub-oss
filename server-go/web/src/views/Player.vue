@@ -43,7 +43,7 @@ const video = ref<HTMLVideoElement>()
 const info = ref<any>(null)
 // A problem shown over the video: a short title, the technical detail (selectable and copyable), and what can
 // be done. err: the item couldn't be opened (retry reloads the page); fatal: playback failed (reconnect).
-type Problem = { title: string; detail?: string; fix?: 'transcode' }
+type Problem = { title: string; detail?: string; fix?: 'transcode'; stall?: true }
 const err = ref<Problem | null>(null)
 const fatal = ref<Problem | null>(null)
 // Resume like Netflix: play from the saved position at once and offer 从头播放 in a quiet line above the
@@ -554,7 +554,7 @@ const stallTimer = window.setInterval(() => {
   if (!el || fatal.value || plan.value.kind === 'hls' || !el.getAttribute('src')) return
   if (waiting.value && !el.paused && Date.now() - lastData > 12000) {
     console.warn('direct play stalled', { t: filmTime(el), ready: el.readyState, net: el.networkState })
-    fatal.value = { title: '115 未返回数据', detail: '12 秒内没有收到视频数据，链接可能已失效或被限流。重新连接将获取新的链接。' }
+    fatal.value = { title: '115 未返回数据', detail: '12 秒内没有收到视频数据，链接可能已失效或被限流。重新连接将获取新的链接。', stall: true }
   }
 }, 2000)
 function onTime() {
@@ -572,6 +572,7 @@ function onTime() {
 }
 function onPlaying() {
   waiting.value = false
+  if (fatal.value?.stall) fatal.value = null // the data came after all (a new file's first read waits on Emby's probe)
   playing.value = true
   if (!started) {
     if (!('frame' in marks)) { mark('frame'); console.info('play startup', JSON.stringify(marks)) }
