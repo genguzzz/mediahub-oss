@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   ArrowLeft, Play, Pause, RotateCcw, RotateCw, Volume2, Volume1, VolumeX, Maximize, Minimize, PictureInPicture2,
@@ -75,6 +75,10 @@ const fit = ref<'contain' | 'cover'>('contain')
 const playing = ref(false)
 const waiting = ref(true)
 const cur = ref(0)
+// Where the element's timeline starts in the film. 0 except for a remux stream, which starts at a keyframe
+// before the requested time with its own clock at 0: film time = base + element time.
+const base = ref(0)
+const filmTime = (el: HTMLVideoElement) => base.value + realTime(el)
 const dur = ref(0)
 const buffered = ref(0)
 const volume = ref(Number(localStorage.getItem('mh_volume') ?? 1))
@@ -129,7 +133,12 @@ const describe = computed(() => {
   const a = audios.value.find(x => x.Index === curAudio.value)
   return [src.value.Container?.toUpperCase(), v && `${v.Codec?.toUpperCase()} ${v.Height ? v.Height + 'p' : ''}`, a && `${a.Codec?.toUpperCase()} ${a.Channels || ''}ch`, src.value.Size && size(src.value.Size)].filter(Boolean).join(' · ')
 })
-const routeText = computed(() => plan.value.kind === 'direct' ? '当前：直接播放，从 115 读取原文件' : `当前：转码播放，${plan.value.why}${plan.value.videoCopy ? '，仅转换音频' : ''}`)
+const routeText = computed(() => {
+  const p = plan.value
+  if (p.kind === 'direct') return '当前：直接播放，从 115 读取原文件'
+  if (p.kind === 'remux') return `当前：直接播放画面，服务器转换音频（${p.why}）`
+  return `当前：转码播放，${p.why}${p.videoCopy ? '，仅转换音频' : ''}`
+})
 
 const fmt = (s: number) => {
   if (!isFinite(s) || s < 0) s = 0
@@ -170,6 +179,7 @@ function hoverIn(p: Panel, e: PointerEvent) { if (e.pointerType === 'mouse') ope
 function hoverOut(e: PointerEvent) {
   if (e.pointerType !== 'mouse') return
   clearTimeout(panelTimer)
+  clearTimeout(remuxSeek)
   panelTimer = window.setTimeout(() => { panel.value = '' }, 300)
 }
 function tapPanel(p: Panel, e: MouseEvent) { if (panel.value !== p) openPanel(p); else if ((e as PointerEvent).pointerType !== 'mouse') panel.value = '' }
@@ -178,7 +188,7 @@ function tapPanel(p: Panel, e: MouseEvent) { if (panel.value !== p) openPanel(p)
 function report(event: string) {
   const v = video.value
   if (!info.value?.report || !v) return
-  const body = { event, itemId: it.value.id, mediaSourceId: src.value.Id, positionTicks: Math.round(v.currentTime * 1e7), paused: v.paused, playSession: info.value.playSession || '' }
+  const body = { event, itemId: it.value.id, mediaSourceId: src.value.Id, positionTicks: Math.round((base.value + v.currentTime) * 1e7), paused: v.paused, playSession: info.value.playSession || '' }
   if (event === 'stop') {
     fetch(apiUrl('/v1/embyadmin/playing'), { method: 'POST', keepalive: true, headers: { authorization: `Bearer ${getToken()}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })
       .catch(e => console.warn('stop report failed', errText(e)))
@@ -205,8 +215,12 @@ function teardown() {
   if (v) { v.removeAttribute('src'); v.load() }
 }
 
+let loadSeq = 0
 async function load(at: number) {
+  const seq = ++loadSeq
   teardown()
+  base.value = 0
+  cur.value = at // the bar stays where playback will resume while the new stream opens
   const v = video.value!
   fatal.value = null
   waiting.value = true
@@ -225,6 +239,19 @@ async function load(at: number) {
     if (!alive || !link) return
     // #t= makes the element start there: no first read at 0 followed by a seek.
     v.src = (link.url || mediaUrl(`/emby/Videos/${it.value.id}/stream?static=true&MediaSourceId=${encodeURIComponent(s.Id)}`)) + (at > 0 ? `#t=${at.toFixed(2)}` : '')
+  } else if (r.kind === 'remux') {
+    // A progressive stream that starts at `at` and keeps the file's timestamps: currentTime is the film's
+    // position. It has no length of its own, so the duration comes from Emby; a seek outside what has
+    // arrived starts a new stream (seekTo).
+    if (s.RunTimeTicks) dur.value = s.RunTimeTicks / 1e7
+    const q = new URLSearchParams({ source: s.Id, t: at.toFixed(2) })
+    if (r.audioIndex != null) q.set('audio', String(r.audioIndex))
+    const st = await api<{ url: string; start: number }>(`/v1/remux/open/${encodeURIComponent(it.value.id)}?${q}`, { timeoutMs: 45000 })
+      .catch(e => { fatal.value = { title: '未能转换音频播放', fix: 'transcode', detail: errText(e) }; return null })
+    mark('remux')
+    if (!alive || !st || loadSeq !== seq) return
+    base.value = st.start
+    v.src = mediaUrl(st.url)
   } else {
     hlsSession = `web${Date.now()}`
     const path = mediaUrl(hlsPath(it.value.id, s, r, hlsSession, DEVICE_ID))
@@ -258,7 +285,7 @@ function start(v: HTMLVideoElement) {
   })
 }
 function unmute() { v().muted = false; autoMuted.value = false; if (v().volume === 0) v().volume = 0.5 }
-const reload = () => load(video.value?.currentTime || 0)
+const reload = () => load(video.value ? base.value + video.value.currentTime : 0)
 
 function fromStart() {
   resumed.value = 0
@@ -296,6 +323,7 @@ async function chooseSub(index: number | null) {
         const inst = await renderAss(video.value!, subPath(m, 'ass'), fonts, cjk)
         if (subIdx.value !== index) { inst.destroy(); return }
         ass = inst
+        inst.timeOffset = base.value
       } catch (e) { console.warn('ASS render failed, using text', e); subNote.value = '特效字幕加载失败，按纯文本显示'; vttUrl.value = subPath(m, 'vtt') }
       finally { subBusy.value = '' }
       return
@@ -305,10 +333,23 @@ async function chooseSub(index: number | null) {
   subBusy.value = slow
   vttUrl.value = subPath(m, 'vtt')
 }
+// Text cues are in film time; the element's clock starts at `base` (remux). Original times are kept on the cue.
+let cueTrack: TextTrack | null = null
+function shiftCues(t: TextTrack | null = cueTrack) {
+  cueTrack = t
+  for (const c of Array.from(t?.cues || []) as (VTTCue & { t0?: number; t1?: number })[]) {
+    c.t0 ??= c.startTime
+    c.t1 ??= c.endTime
+    c.startTime = c.t0 - base.value
+    c.endTime = c.t1 - base.value
+  }
+}
+watch(base, b => { shiftCues(); if (ass) ass.timeOffset = b })
 function onTrackLoad(e: Event) {
   subBusy.value = ''
   const t = (e.target as HTMLTrackElement).track
   t.mode = 'hidden'
+  shiftCues(t)
   t.oncuechange = () => {
     const out: string[] = []
     for (const c of Array.from(t.activeCues || [])) {
@@ -341,12 +382,26 @@ function seekTo(t: number) {
   t = Math.min(Math.max(0, t), dur.value - 1)
   target.value = t
   cur.value = t
-  v().currentTime = t
+  if (plan.value.kind === 'remux' && !inBuffer(t - base.value)) {
+    // outside what the stream has delivered: a new stream from there, once the seeking settles
+    clearTimeout(remuxSeek)
+    remuxSeek = window.setTimeout(() => load(t), 300)
+    return
+  }
+  v().currentTime = t - base.value
   if (v().paused && !v().ended) start(v()) // a seek plays from there
+}
+let remuxSeek = 0
+// A remux stream reports only what has arrived so far: its length comes from Emby (set in load).
+const onDuration = () => { const d = v().duration; if (plan.value.kind !== 'remux' && d > 0 && isFinite(d)) dur.value = d }
+function inBuffer(t: number) {
+  const b = v().buffered
+  for (let i = 0; i < b.length; i++) if (b.start(i) <= t && t < b.end(i) - 1) return true
+  return false
 }
 function seekBy(d: number) {
   if (!dur.value) return
-  seekTo((target.value ?? v().currentTime) + d)
+  seekTo((target.value ?? base.value + v().currentTime) + d)
   seekAcc += d
   clearTimeout(seekAccTimer)
   seekAccTimer = window.setTimeout(() => { seekAcc = 0 }, 800)
@@ -438,23 +493,24 @@ let lastData = Date.now()
 const markData = () => { lastData = Date.now() }
 const stallTimer = window.setInterval(() => {
   const el = video.value
-  if (!el || fatal.value || plan.value.kind !== 'direct' || !el.getAttribute('src')) return
+  if (!el || fatal.value || plan.value.kind === 'hls' || !el.getAttribute('src')) return
   if (waiting.value && !el.paused && Date.now() - lastData > 12000) {
-    console.warn('direct play stalled', { t: realTime(el), ready: el.readyState, net: el.networkState })
+    console.warn('direct play stalled', { t: filmTime(el), ready: el.readyState, net: el.networkState })
     fatal.value = { title: '115 未返回数据', detail: '12 秒内没有收到视频数据，链接可能已失效或被限流。重新连接将获取新的链接。' }
   }
 }, 2000)
 function onTime() {
   markData()
   const el = v()
+  if (el.readyState === 0) return // between streams (teardown): keep the bar where playback resumes
   if (target.value != null) {
     // landed when the element plays near the target (not merely reporting the pending value)
-    if (el.seeking || Math.abs(realTime(el) - target.value) > 1.5) return
+    if (el.seeking || Math.abs(filmTime(el) - target.value) > 1.5) return
     target.value = null
   }
-  cur.value = realTime(el)
+  cur.value = filmTime(el)
   const b = el.buffered
-  for (let i = 0; i < b.length; i++) if (b.start(i) <= el.currentTime + 0.5 && b.end(i) >= el.currentTime) { buffered.value = b.end(i); break }
+  for (let i = 0; i < b.length; i++) if (b.start(i) <= el.currentTime + 0.5 && b.end(i) >= el.currentTime) { buffered.value = base.value + b.end(i); break }
 }
 function onPlaying() {
   waiting.value = false
@@ -481,6 +537,7 @@ function onError() {
   if (!el.error || hls) return
   waiting.value = false
   const why = `MediaError ${el.error.code}${el.error.message ? `：${el.error.message}` : ''}`
+  if (plan.value.kind === 'remux') { fatal.value = { title: '未能转换音频播放', fix: 'transcode', detail: `${why}\n${describe.value}\n转码播放由 Emby 重新编码画面和声音，启动较慢。` }; return }
   if (plan.value.kind !== 'direct') { fatal.value = { title: '播放失败', detail: why }; return }
   if (el.error.code === MediaError.MEDIA_ERR_DECODE) {
     // The browser's decoder gave up on a frame (seen with 4K HDR HEVC). Picking up just past that point usually
@@ -576,7 +633,7 @@ function copyProblem() {
   <div ref="root" class="player" :class="{ idle: !shown }" @mousemove="poke">
     <video
       ref="video" playsinline preload="auto" :style="{ objectFit: fit }"
-      @timeupdate="onTime" @loadedmetadata="mark('meta')" @durationchange="video!.duration > 0 && (dur = video!.duration)" @playing="onPlaying" @pause="onPause" @ended="onEnded"
+      @timeupdate="onTime" @loadedmetadata="mark('meta')" @durationchange="onDuration" @playing="onPlaying" @pause="onPause" @ended="onEnded"
       @waiting="waiting = true; markData()" @progress="markData" @canplay="waiting = false" @seeking="waiting = true" @seeked="waiting = false"
       @volumechange="onVolume" @error="onError"
     >

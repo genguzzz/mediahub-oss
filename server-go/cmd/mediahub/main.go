@@ -75,7 +75,7 @@ func tokenOK(r *http.Request, want string) bool {
 	if got == auth {
 		got = ""
 	}
-	if auth == "" && (r.Method == "GET" || r.Method == "HEAD") && (strings.HasPrefix(r.URL.Path, "/v1/img/") || r.URL.Path == "/v1/subs/file") {
+	if auth == "" && (r.Method == "GET" || r.Method == "HEAD") && (strings.HasPrefix(r.URL.Path, "/v1/img/") || strings.HasPrefix(r.URL.Path, "/v1/remux/") || r.URL.Path == "/v1/subs/file") {
 		got = r.URL.Query().Get("token")
 	}
 	return want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1

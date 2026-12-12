@@ -519,6 +519,9 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 	// connection from here to 115 costs 1–4 s the browser then pays again. url "" = not a strm (Emby serves the
 	// file): the client plays through /emby.
 	noFollow := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resolve := func(ctx context.Context, id, source, ua string) (string, int64, error) {
+		return resolveStream(ctx, cfg, em, noFollow, id, source, ua)
+	}
 	h("GET /v1/embyadmin/stream/{id}/link", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		id, err := pathID(r, "id")
 		if err != nil {
@@ -528,55 +531,16 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 		if source != "" && !idRx.MatchString(source) {
 			return nil, httpx.Errf(400, "source 不合法")
 		}
-		res, err := em.Items(r.Context(), url.Values{"Ids": {id}, "Fields": {"MediaSources"}})
+		loc, took, err := resolve(r.Context(), id, source, r.UserAgent())
 		if err != nil {
-			return nil, upstream("读取条目", err)
+			return nil, err
 		}
-		if len(res.Items) == 0 || len(res.Items[0].MediaSources) == 0 {
-			return nil, httpx.Errf(404, "Emby 里没有这个条目的文件")
-		}
-		ms := res.Items[0].MediaSources[0]
-		for _, m := range res.Items[0].MediaSources {
-			if m.ID == source {
-				ms = m
-			}
-		}
-		target := ms.Path
-		for _, base := range []string{cfg.OpenListPublic, cfg.EmbyPlayURL} { // strm bases that mean "this OpenList"
-			if base != "" && strings.HasPrefix(target, base+"/d/") {
-				target = cfg.OpenListURL + strings.TrimPrefix(target, base)
-			}
-		}
-		if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+		if loc == "" {
 			return map[string]any{"url": ""}, nil
-		}
-		req, err := http.NewRequestWithContext(r.Context(), "GET", target, nil)
-		if err != nil {
-			return nil, httpx.Errf(502, "这个条目的 strm 地址不对")
-		}
-		req.Header.Set("User-Agent", r.UserAgent())
-		req.Header.Set("Range", "bytes=0-0")
-		t0 := time.Now()
-		resp, err := noFollow.Do(req)
-		if err != nil {
-			return nil, upstream("读取播放地址", err)
-		}
-		resp.Body.Close()
-		took := time.Since(t0).Milliseconds()
-		if took > 2000 {
-			slog.Info("slow stream link", "mod", "web", "item", id, "ms", took)
-		}
-		loc := resp.Header.Get("Location")
-		if resp.StatusCode >= 400 {
-			slog.Warn("stream link failed", "mod", "web", "item", id, "status", resp.StatusCode)
-			return nil, httpx.Errf(502, "读取不到这个文件（OpenList 返回 %d）：115 里的文件可能已被移动或删除，可以在媒体库里重新入库", resp.StatusCode)
-		}
-		u, err := url.Parse(loc)
-		if resp.StatusCode < 300 || err != nil || u.Scheme != "https" && u.Scheme != "http" {
-			return map[string]any{"url": ""}, nil // served by OpenList itself (not 115): play through /emby
 		}
 		return map[string]any{"url": loc, "ms": took}, nil
 	})
+	registerRemux(mux, cfg, em, resolve)
 
 	// Progress reports as the app's user (UserData resume position). Skipped when the server is not signed in.
 	h("POST /v1/embyadmin/playing", func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -677,4 +641,57 @@ func strList(v any) []string {
 		out = append(out, fmt.Sprint(x))
 	}
 	return out
+}
+
+// resolveStream: the 115 CDN link of an item's file for the given User-Agent (the link is bound to it), via the
+// strm URL and OpenList's redirect. "" = not a strm (Emby serves the file itself).
+func resolveStream(ctx context.Context, cfg *config.Config, em *emby.Client, noFollow *http.Client, id, source, ua string) (string, int64, error) {
+	res, err := em.Items(ctx, url.Values{"Ids": {id}, "Fields": {"MediaSources"}})
+	if err != nil {
+		return "", 0, upstream("读取条目", err)
+	}
+	if len(res.Items) == 0 || len(res.Items[0].MediaSources) == 0 {
+		return "", 0, httpx.Errf(404, "Emby 里没有这个条目的文件")
+	}
+	ms := res.Items[0].MediaSources[0]
+	for _, m := range res.Items[0].MediaSources {
+		if m.ID == source {
+			ms = m
+		}
+	}
+	target := ms.Path
+	for _, base := range []string{cfg.OpenListPublic, cfg.EmbyPlayURL} { // strm bases that mean "this OpenList"
+		if base != "" && strings.HasPrefix(target, base+"/d/") {
+			target = cfg.OpenListURL + strings.TrimPrefix(target, base)
+		}
+	}
+	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+		return "", 0, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", target, nil)
+	if err != nil {
+		return "", 0, httpx.Errf(502, "这个条目的 strm 地址不对")
+	}
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Range", "bytes=0-0")
+	t0 := time.Now()
+	resp, err := noFollow.Do(req)
+	if err != nil {
+		return "", 0, upstream("读取播放地址", err)
+	}
+	resp.Body.Close()
+	took := time.Since(t0).Milliseconds()
+	if took > 2000 {
+		slog.Info("slow stream link", "mod", "web", "item", id, "ms", took)
+	}
+	loc := resp.Header.Get("Location")
+	if resp.StatusCode >= 400 {
+		slog.Warn("stream link failed", "mod", "web", "item", id, "status", resp.StatusCode)
+		return "", 0, httpx.Errf(502, "读取不到这个文件（OpenList 返回 %d）：115 里的文件可能已被移动或删除，可以在媒体库里重新入库", resp.StatusCode)
+	}
+	u, err := url.Parse(loc)
+	if resp.StatusCode < 300 || err != nil || u.Scheme != "https" && u.Scheme != "http" {
+		return "", 0, nil // served by OpenList itself (not 115): play through /emby
+	}
+	return loc, took, nil
 }

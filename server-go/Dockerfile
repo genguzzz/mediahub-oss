@@ -8,7 +8,7 @@ ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/mediahub ./cmd/mediahub
 
 FROM alpine:3.22
-RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 1000 mediahub \
+RUN apk add --no-cache ca-certificates tzdata ffmpeg && adduser -D -u 1000 mediahub \
     && mkdir -p /data /cache /updates && chown mediahub /data /cache /updates
 COPY --from=build /out/mediahub /usr/local/bin/mediahub
 USER mediahub

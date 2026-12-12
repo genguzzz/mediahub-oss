@@ -21,7 +21,7 @@ export function mediaUrl(path?: string | null): string {
   if (/^https?:\/\//i.test(path)) {
     try { return new URL(path).href } catch { return '' }
   }
-  if (!/^\/(v1\/img\/|emby\/Videos\/|v1\/subs\/file\?)/.test(path)) return ''
+  if (!/^\/(v1\/img\/|v1\/remux\/|emby\/Videos\/|v1\/subs\/file\?)/.test(path)) return ''
   const url = new URL(apiUrl(path), location.href)
   url.searchParams.set('token', localStorage.getItem('mh_token') || '')
   return url.href

@@ -9,9 +9,10 @@
  *   - video it can't decode, or an image subtitle (PGS/DVD) to burn in → full transcode to H.264.
  */
 export interface Stream { Type: string; Index: number; Codec?: string; Language?: string; DisplayTitle?: string; Title?: string; IsDefault?: boolean; IsExternal?: boolean; DeliveryUrl?: string; Width?: number; Height?: number; Channels?: number }
-export interface Source { Id: string; Name?: string; Container?: string; Size?: number; MediaStreams?: Stream[]; DefaultAudioStreamIndex?: number; DefaultSubtitleStreamIndex?: number }
+export interface Source { Id: string; Name?: string; Container?: string; Size?: number; MediaStreams?: Stream[]; DefaultAudioStreamIndex?: number; DefaultSubtitleStreamIndex?: number; RunTimeTicks?: number }
 
-export type Route = { kind: 'direct' } | { kind: 'hls'; videoCopy: boolean; audioIndex?: number; burnSub?: number; why: string }
+// remux: the picture plays as is, the server converts only the audio (/v1/remux); hls: Emby re-encodes the picture.
+export type Route = { kind: 'direct' } | { kind: 'remux'; audioIndex?: number; why: string } | { kind: 'hls'; videoCopy: boolean; audioIndex?: number; burnSub?: number; why: string }
 
 const CONTAINER: Record<string, string> = { mkv: 'video/x-matroska', matroska: 'video/x-matroska', webm: 'video/webm', mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/mp4' }
 const VIDEO: Record<string, string> = { h264: 'avc1.640028', avc: 'avc1.640028', hevc: 'hvc1.1.6.L120.90', h265: 'hvc1.1.6.L120.90', av1: 'av01.0.08M.08', vp9: 'vp09.00.40.08', vp8: 'vp8' }
@@ -47,8 +48,8 @@ export function route(s: Source, audioIndex?: number, burnSub?: number): Route {
   const vOk = videoOk(s)
   if (burnSub != null) return { kind: 'hls', videoCopy: false, audioIndex: audio?.Index, burnSub, why: '图形字幕需合成到画面' }
   if (!vOk) return { kind: 'hls', videoCopy: false, audioIndex: audio?.Index, why: '浏览器不支持该视频格式' }
-  if (!audioOk(audio)) return { kind: 'hls', videoCopy: true, audioIndex: audio?.Index, why: `浏览器不支持 ${audio?.Codec?.toUpperCase()} 音频` }
-  if (audio && def && audio.Index !== def.Index) return { kind: 'hls', videoCopy: true, audioIndex: audio.Index, why: '所选音轨需要转码' }
+  if (!audioOk(audio)) return { kind: 'remux', audioIndex: audio?.Index, why: `浏览器不支持 ${audio?.Codec?.toUpperCase()} 音频` }
+  if (audio && def && audio.Index !== def.Index) return { kind: 'remux', audioIndex: audio.Index, why: '所选音轨需要转换' }
   return { kind: 'direct' }
 }
 

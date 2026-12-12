@@ -38,8 +38,33 @@ npm run build    # vue-tsc type check, then dist/ — commit dist/ with the sour
 | `GET /v1/embyadmin/play/{id}` | 〃 | the item and the resume position, answered at once |
 | `GET /v1/embyadmin/play/{id}/sources` | 〃 | PlaybackInfo (as the app's Emby user when signed in). The first call on a strm Emby has never analyzed takes about 5 s while Emby probes the file, so the player does not wait for it |
 | `POST /v1/embyadmin/playing {event, itemId, mediaSourceId, positionTicks, paused, playSession}` | 〃 | Start, progress and stop through `/Users/{uid}/PlayingItems/{id}`. Skipped (`skipped:true`) when the server has no Emby user session |
+| `GET /v1/remux/open/{id}?source&audio&t` | 〃 | Starts an audio-only conversion (below) at `t` and answers `{url, start, ms}` once the first bytes exist; `start` is the film time the stream begins at |
+| `GET /v1/remux/play/{sid}` | APP_TOKEN, `?token=` allowed | That conversion's output, a progressive fragmented MP4; one viewer, gone after it ends or 30 s unclaimed |
 
 Ids are checked against `^\w+$`. Errors use `httpx.Errf` with Chinese messages.
+
+### Audio-only conversion (remux)
+
+A file whose picture the browser plays but whose sound it can't (EAC3, DTS, TrueHD…), or with a non-default
+audio track chosen, used to go to Emby's HLS transcode: Emby probed the file and its ffmpeg reached the 115
+CDN directly from the server, 6–10 s before the first segment. Now the server runs ffmpeg itself (in the
+image): video copied, the chosen audio track to AAC stereo, written as one progressive fragmented MP4.
+
+- **Where the time went.** ffmpeg jumps around a file (header, the index at its end, the data), and each
+  jump is a new CDN request of about 1 s. A loopback range proxy keeps each file's first 2 MB and last 4 MB in
+  memory (fetched when the file is first opened, cached 30 min), so only the jump to the data goes to 115.
+  CDN reads go through `PROXY_115` when set. Measured on 搏击俱乐部 (12.5 GB, HEVC + EAC3): first frame
+  3.2 s from a click, a far seek 2.3–2.7 s on the server (5 s in the browser).
+- **115 allows one open read per file**, across links and User-Agents (a second gets 403). A new read cancels
+  the previous one and waits for it to close; a new stream of a file stops the older one (a seek); a 403
+  that stays means the file is open elsewhere (another tab, device, or Emby's own transcode), and the player
+  says so.
+- **Time.** Fragmented MP4 starts every track at 0, and a stream copy can only start at a keyframe, so
+  `-noaccurate_seek` starts the audio at that same keyframe, ffmpeg's `-debug_ts` gives its time, and the
+  player adds it (`base`) to the element's clock for the bar, progress reports, subtitles (cue times shifted,
+  JASSUB `timeOffset`) and seeks. A seek outside what has arrived opens a new stream. The duration comes from
+  Emby, since the stream knows only what has arrived.
+- Up to 3 conversions at once; each costs one audio encode (the video is copied).
 
 ## Auth in the browser
 
