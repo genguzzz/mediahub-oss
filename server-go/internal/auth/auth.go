@@ -110,7 +110,7 @@ func (s *Service) ttl() time.Duration {
 
 // Only what an <img>, <video> or <track> loads may carry the token in the query.
 func queryTokenPath(p string) bool {
-	return strings.HasPrefix(p, "/v1/img/") || p == "/v1/subs/file" || strings.HasPrefix(p, "/emby/Videos/") || strings.HasPrefix(p, "/v1/remux/play/")
+	return strings.HasPrefix(p, "/v1/img/") || p == "/v1/subs/file" || strings.HasPrefix(p, "/emby/Videos/") || strings.HasPrefix(p, "/v1/remux/play/") || strings.HasPrefix(p, "/v1/remux/sub/")
 }
 
 func bearer(r *http.Request) (string, bool) {
@@ -279,6 +279,8 @@ var userRoutes = []route{
 	{"GET", regexp.MustCompile(`^/v1/embyadmin/stream/\w+/link$`)},
 	{"POST", regexp.MustCompile(`^/v1/embyadmin/playing$`)},
 	{"GET", regexp.MustCompile(`^/v1/remux/(open|play)/\w+$`)},
+	{"GET", regexp.MustCompile(`^/v1/remux/sub/\w+(/font/\d+)?$`)},
+	{"POST", regexp.MustCompile(`^/v1/remux/sub/\w+/at$`)},
 	{"GET", regexp.MustCompile(`^/v1/subs/(list|file|files|search|read)$`)},
 	{"GET", regexp.MustCompile(`^/v1/img/`)},
 	{"GET", regexp.MustCompile(`^/v1/(media|tmdb|discover)/`)},

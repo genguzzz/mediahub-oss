@@ -46,6 +46,9 @@ npm run build    # vue-tsc type check, then dist/ — commit dist/ with the sour
 
 | `GET /v1/remux/open/{id}?source&audio&t` | any session | Starts an audio-only conversion (below) at `t` and answers `{url, start, ms}` once the first bytes exist; `start` is the film time the stream begins at |
 | `GET /v1/remux/play/{sid}` | any session (cookie, or `?token=`) | That conversion's output, a progressive fragmented MP4; one viewer, gone after it ends or 30 s unclaimed |
+| `GET /v1/remux/sub/{id}?source&index&t` | any session (cookie, or `?token=`) | An embedded text subtitle track (Emby stream `index`) as ASS text, read from `t` (below): the header, every event read so far, then new events as they are read; the response ends when the whole track is in (`; error: …` as the last line when reading failed). 404 for an external or unknown track, 415 for an image track |
+| `POST /v1/remux/sub/{id}/at?source&index&t` | any session | The player is at `t` (a seek): reading moves there unless that part is read already or the reader is about to reach it. `{ok:false}` when the track is not being read |
+| `GET /v1/remux/sub/{id}/font/{n}?source` | any session (cookie, or `?token=`) | The file's `n`-th attachment (a font), saved on the first read of the file; 404 until then |
 
 Ids are checked against `^\w+$`. Errors use `httpx.Errf` with Chinese messages.
 
@@ -61,16 +64,43 @@ image): video copied, the chosen audio track to AAC stereo, written as one progr
   memory (fetched when the file is first opened, cached 30 min), so only the jump to the data goes to 115.
   CDN reads go through `PROXY_115` when set. Measured on 搏击俱乐部 (12.5 GB, HEVC + EAC3): first frame
   3.2 s from a click, a far seek 2.3–2.7 s on the server (5 s in the browser).
-- **115 allows one open read per file**, across links and User-Agents (a second gets 403). A new read cancels
-  the previous one and waits for it to close; a new stream of a file stops the older one (a seek); a 403
-  that stays means the file is open elsewhere (another tab, device, or Emby's own transcode), and the player
-  says so.
+- **115 allows two open reads per file**, across links and User-Agents (a third gets 403; measured with three
+  concurrent range reads of one file, through one link and through three). Each of our readers has a lane
+  with at most one CDN read: `play` (this conversion) and `sub` (embedded subtitles, below), so with the
+  browser's own direct-play read a file never has more than two. A new read in a lane cancels the lane's
+  previous one and waits for it to close; a new stream of a file stops the older one (a seek); a 403 that
+  stays means the file is open elsewhere (another tab, device, or Emby's own transcode), and the player says
+  so.
 - **Time.** Fragmented MP4 starts every track at 0, and a stream copy can only start at a keyframe, so
   `-noaccurate_seek` starts the audio at that same keyframe, ffmpeg's `-debug_ts` gives its time, and the
   player adds it (`base`) to the element's clock for the bar, progress reports, subtitles (cue times shifted,
   JASSUB `timeOffset`) and seeks. A seek outside what has arrived opens a new stream. The duration comes from
   Emby, since the stream knows only what has arrived.
 - Up to 3 conversions at once; each costs one audio encode (the video is copied).
+
+### Embedded subtitles (`subs.go`)
+
+A subtitle track inside an MKV is spread through the whole file next to the picture, so reading it means
+reading the file. Emby's `Subtitles/{i}/Stream.*` reads it from start to end before answering: minutes for a
+film on 115 with nothing on screen (the player said "首次需要 30–60 秒"), and with the browser already reading
+the file, Emby's second extraction of it got `403 Forbidden` from 115 (Emby's ffmpeg log: track 3
+still reading after 58 s when the page closed, track 4 refused at once). The iOS player never asks: its
+demuxer reads the subtitle packets from the same stream it plays.
+
+Here the server's ffmpeg reads the track (`-map 0:s:N -c:s copy -f ass -copyts`, non-ASS text tracks
+converted to ASS) through the remux range proxy in the `sub` lane, **starting 10 s before where the player
+is**, and the events go to the player as they are read. After the end of the file it reads from the start
+up to where it began, so the whole track arrives while the film plays. A seek to a part not read yet moves
+the reader there (`POST …/at`); a part read already, or one the reader will reach within 2 minutes of film,
+does not. Reading stops when the last viewer of the track leaves (what was read stays in memory 30 minutes),
+and a reader of another track of the same file that nobody watches is stopped, so the lane has one reader.
+The first read of a file also saves its attachments (fonts, named by position, not by their own file
+names) for the ASS renderer. A complete track is written to `CACHE_DIR/subs/{item}_{source}_{index}.ass`
+and later answered from there at once; files unused for 30 days are removed. A failed read ends the stream
+with its reason (`; error: …`, shown as 未能读取字幕：…); choosing the track again starts over. Measured on
+the deployment host (名侦探柯南：高速公路的堕天使, 6.5 GB MKV, two ASS tracks, 18 font subsets 3.3 MB): first events 7–9 s after
+choosing a track on a file the server had not opened (OpenList link, head and index, fonts); a seek to a part
+not read yet, 5.3 s to the first event there; the whole track read in about 100 s, a 241 MB episode in 16 s.
 
 ## Accounts (`internal/auth`)
 
@@ -85,13 +115,13 @@ People sign in with their **Emby accounts**; there is no user database of our ow
 - **CSRF**: the cookie is SameSite=Strict, CORS never allows credentials, and a cookie-authenticated POST/PUT/DELETE (and a cookie sign-in) must come from this origin (`Origin` / `Sec-Fetch-Site`), otherwise 403 请求来源不对.
 - **Logs** name the user and the action, never a password or token.
 
-**Who may call what.** `APP_TOKEN` (Bearer) is an admin credential for scripts, the iOS app and the owner: everything under `/v1` as before, acting as the server's app Emby user (`EMBY_USER`). An Emby administrator's session has the same reach, acting as themselves. Any other session gets playback and browsing only (`auth.UserAllowed`): `/v1/session`, `/v1/auth/*`, `/v1/emby/{home,views,latest,played,items}`, `/v1/emby/item/{id}` and its `/state`, `/v1/embyadmin/play/*`, `/stream/{id}/link`, `/playing`, `/v1/img/*`, `/v1/media|tmdb|discover/*`, `/v1/reviews`, and `/emby/Videos/...`. Everything else (ingest, tasks, downloaders, health and system status, settings and config, Emby 管理, invites, users) answers 403 需要管理员权限.
+**Who may call what.** `APP_TOKEN` (Bearer) is an admin credential for scripts, the iOS app and the owner: everything under `/v1` as before, acting as the server's app Emby user (`EMBY_USER`). An Emby administrator's session has the same reach, acting as themselves. Any other session gets playback and browsing only (`auth.UserAllowed`): `/v1/session`, `/v1/auth/*`, `/v1/emby/{home,views,latest,played,items}`, `/v1/emby/item/{id}` and its `/state`, `/v1/embyadmin/play/*`, `/stream/{id}/link`, `/playing`, `/v1/remux/*` (open, play, sub, sub/at, sub/font), `/v1/img/*`, `/v1/media|tmdb|discover/*`, `/v1/reviews`, and `/emby/Videos/...`. Everything else (ingest, tasks, downloaders, health and system status, settings and config, Emby 管理, invites, users) answers 403 需要管理员权限.
 
 **Per-user data.** Resume positions, played state and favourites, the home rows 继续观看 / 接着追剧, 观看记录, library views and items (`UserId` set, so Emby applies the user's library access), the player's position and progress reports, and the `/emby` proxy all use the signed-in user's Emby identity and token (`emby.Identity` in the request context; `Client.UID`, `UserGet`, `UserSend`, `UserItems`, `UserViews`). Shared caches (library lookups, images) keep using the admin key. For a session, `adult=1` counts only when that user's own 成人内容 setting is on.
 
 ## Auth in the browser
 
-The login page takes an Emby user name and password, or with 使用邀请码注册 an invite code, user name, password and confirmation; 使用访问令牌 switches to the APP_TOKEN. A browser signed in with an account keeps nothing readable by scripts (the session is the HttpOnly cookie; fetches use `credentials: 'same-origin'`). The access token, when used, is stored in `localStorage` (an old `mh_token` cookie is expired on start) and sent as `Authorization: Bearer` on every `/v1` fetch, including the SSE search stream (read with `fetch`, not `EventSource`). `?token=` is accepted only on GET/HEAD of `/v1/img/...`, `/v1/subs/file` and `/emby/Videos/...`, the URLs an `<img>`, `<video>` or `<track>` loads. A 401 signs out and shows the login form again. The Emby key, Emby tokens and the session token never appear in the HTML or JS. The header's account menu shows who is signed in with 设置 and 退出登录; pages and buttons for administrators (订阅, 入库, 下载器, 仪表盘, Emby 管理, 健康检查, 刷新元数据 / 识别 / 删除, 订阅 / 搜索资源 / 自动入库) are hidden for other accounts and their routes redirect to 首页.
+The login page takes an Emby user name and password, or with 使用邀请码注册 an invite code, user name, password and confirmation; 使用访问令牌 switches to the APP_TOKEN. A browser signed in with an account keeps nothing readable by scripts (the session is the HttpOnly cookie; fetches use `credentials: 'same-origin'`). The access token, when used, is stored in `localStorage` (an old `mh_token` cookie is expired on start) and sent as `Authorization: Bearer` on every `/v1` fetch, including the SSE search stream (read with `fetch`, not `EventSource`). `?token=` is accepted only on GET/HEAD of `/v1/img/...`, `/v1/subs/file`, `/v1/remux/play/...`, `/v1/remux/sub/...` and `/emby/Videos/...`, the URLs an `<img>`, `<video>` or `<track>` loads. A 401 signs out and shows the login form again. The Emby key, Emby tokens and the session token never appear in the HTML or JS. The header's account menu shows who is signed in with 设置 and 退出登录; pages and buttons for administrators (订阅, 入库, 下载器, 仪表盘, Emby 管理, 健康检查, 刷新元数据 / 识别 / 删除, 订阅 / 搜索资源 / 自动入库) are hidden for other accounts and their routes redirect to 首页.
 
 ## Front-end structure
 
@@ -123,7 +153,7 @@ How it plays, and why (measured against a 115 strm library):
 - **115 links**: the player resolves the CDN link once (`GET /v1/embyadmin/stream/{id}/link`) and plays from it. The server takes the strm URL from the item (`/Items?Fields=MediaSources`, milliseconds, no probe) and asks OpenList directly through `OPENLIST_URL` with the browser's User-Agent, stopping at its redirect: 0.3–0.9 s, or about 3 s for a folder OpenList hasn't listed in 30 minutes (its 115 driver takes 2 requests a second). The Emby gateway is not used for this: it would only add a hop (with its internal redirect on, it also downloaded from the CDN before answering, 1–4 s from this host). The detail page fetches the link of what 播放 opens (and of an episode the pointer rests on) ahead of the click (`player/warm.ts`), so a first play from there starts about 1.5 s after the click. When the browser refuses to start with sound (a `/play` link opened directly, no click yet), playback starts muted with 开启声音 above the bar; a seek while paused plays from there. 115 allows two connections per file (`c=2`; a third Range request gets 403), and Chrome's loader stays within that on its own: measured on MKV, start 1.7 s, a seek 0.5–0.7 s, one open connection at a time. Every `currentTime` write within 250 ms collapses into one (`player/seek.ts`), and the progress bar holds the target until the element reports it. If no data arrives for 12 s the player says so and offers 重新连接.
 - **MP4 is weaker than MKV in Chromium**: on an MP4 whose audio chunks hold 1–2 samples, Chromium reads audio after a seek from the wrong place (sample index used as chunk index, 1.4× too far), so it alternates two far-apart readers, each request carrying 32–128 KB, and playback keeps waiting. MKV is unaffected. Not possible in a browser, tried: a service worker cannot limit connections (fetch with an init drops Range; `web/public/web/sw.js` is a retired worker that unregisters itself), JS demuxers cannot read the CDN (no CORS), reopening the source on far seeks costs more requests and hit 403, and relaying bytes through the server is too slow for remote viewers.
 - **HLS only when needed, as narrow as possible**: audio the browser cannot decode (AC3, EAC3, DTS, TrueHD) or a non-default audio track → Emby copies the video and transcodes only the audio (fMP4 segments, hls.js); undecodable video or an image subtitle (PGS/DVD) → full H.264 transcode with the subtitle burned in. Emby's ffmpeg reads the file from 115, so the first segment takes 15–35 s.
-- **Subtitles** are drawn by the player, not the browser: text tracks as `Stream.vtt` cues in an overlay that lifts above the controls; ASS/SSA with their styling through JASSUB (libass WASM, lazy, 2 MB) with the MKV's embedded fonts (Emby attachments) and a system CJK font via the Local Font Access API (asked on the first ASS pick; without it, VTT). Only external tracks are picked automatically: an embedded track makes Emby read the whole file from 115 (30–60 s the first time, cached after).
+- **Subtitles** are drawn by the player, not the browser: text cues in an overlay that lifts above the controls; ASS/SSA with their styling through JASSUB (libass WASM, lazy, 2 MB) with the MKV's embedded fonts and a system CJK font via the Local Font Access API (asked on the first ASS pick; without it, plain text cues). External tracks come from Emby (`Stream.vtt` / `Stream.ass`, files beside the video). Embedded tracks come from the server (`player/embedded.ts`, `/v1/remux/sub`, see Embedded subtitles above): the renderer starts with the ASS header and takes events as they stream in (JASSUB `processData`, or `VTTCue`s on the element's own text track), and `seekTo` reports seeks. Only external tracks are picked automatically: an embedded track has the server read the whole file from 115.
 - **在线字幕** (`components/player/OnlineSubs.vue`): 字幕 → 在线字幕 slides a second view into the 音频和字幕 panel (same anatomy: heading, a search row, a scrolling list, a fixed footer). It searches `/v1/subs/search?embyId=` at once — the server adds the item's names (series or film, original title), season / episode, runtime, first-air year and whether it is anime — and the row above the list can change the title, season and episode and search again (`q`, `season`, `episode`). Results are best first with source (迅雷 / 射手网 / sub_share), language, format and 集数匹配 / 时长匹配; a 射手网 pack opens into its files (`/v1/subs/files`). A source that failed is named in the footer. Answers are kept for the page's life unless a source failed. A pick loads `/v1/subs/file?path=<source>`: ASS / SSA through JASSUB (no embedded fonts, the system CJK font), everything else (and ASS without font access) converted to WebVTT in the browser (`player/subText.ts`) for the cue renderer. The server side is `internal/subsearch` (迅雷 needs no key; 射手网 needs `ASSRT_TOKEN`; sub_share is read from GitHub's API, 60 anonymous calls an hour, cached for a day).
 - **字幕时间偏移** (`player/subOffset.ts`, `components/player/SubTiming.vue`): −0.5 / −0.1 / +0.1 / +0.5 s under 字幕 with the current value (字幕提前 1.5 秒 / 字幕延后 0.5 秒) and 重置; Z / X and Shift+Z / Shift+X do the same and show the value on the video. It applies live: text cues are moved on the hidden track (each cue keeps its own time), JASSUB gets it as `timeOffset` and redraws when paused. Remembered per item in `localStorage` (`mh_sub_offset_<itemId>`).
 - No silent retries: a failed direct play (for example an expired CDN link after a long pause) shows 重试 / 改用 Emby 转码.
@@ -137,7 +167,7 @@ How it plays, and why (measured against a 115 strm library):
 | 人物 | `#/person/{id}` | `/v1/tmdb/person/{id}` |
 | 仪表盘 | `#/dashboard` | `/v1/emby/played?kind=resume`, `/v1/emby/latest`, `/v1/stats`, `/v1/overview` + `/v1/pipeline`, `/v1/embyadmin/sessions`, `/v1/health` (each card loads and fails on its own; tasks and sessions refresh every 30 s) |
 | 媒体库 | `#/library[/{viewId}]?sort&q&start`, `#/item/{id}` | `/v1/emby/views` (`adult` views hidden unless enabled), `/v1/emby/items` (paged 48), `/v1/emby/item/{id}`. The buttons 刷新元数据 / 识别 use `/v1/embyadmin/items/...`. 删除 calls `/v1/emby/item/{id}/delete` as a dry run, shows the plan, asks for confirmation, then deletes |
-| 播放 | `#/play/{id}` | `/v1/embyadmin/play/{id}` and `/stream/{id}/link` start direct play straight away; `/play/{id}/sources` is asked once the link is in (Emby's probe goes through the same OpenList) and only switches route (or fills audio and subtitle lists) when the streams need it; otherwise `/emby/Videos/{id}/stream?static=true&MediaSourceId=` or `/emby/Videos/{id}/master.m3u8` (see Player above). Subtitles `/emby/Videos/{id}/{msid}/Subtitles/{i}/Stream.{vtt,ass}`, online subtitles `/v1/subs/search`, `/v1/subs/files`, `/v1/subs/file?path=<source>`, fonts `/emby/Videos/{id}/{msid}/Attachments/{i}/Stream`, progress `/v1/embyadmin/playing`, next episode through `/v1/emby/item/{seriesId}` |
+| 播放 | `#/play/{id}` | `/v1/embyadmin/play/{id}` and `/stream/{id}/link` start direct play straight away; `/play/{id}/sources` is asked once the link is in (Emby's probe goes through the same OpenList) and only switches route (or fills audio and subtitle lists) when the streams need it; otherwise `/emby/Videos/{id}/stream?static=true&MediaSourceId=` or `/emby/Videos/{id}/master.m3u8` (see Player above). Subtitles `/emby/Videos/{id}/{msid}/Subtitles/{i}/Stream.{vtt,ass}` (external), `/v1/remux/sub/{id}` and its `/at`, `/font/{n}` (embedded), online subtitles `/v1/subs/search`, `/v1/subs/files`, `/v1/subs/file?path=<source>`, progress `/v1/embyadmin/playing`, next episode through `/v1/emby/item/{seriesId}` |
 | 探索 | `#/explore?type&genre&network&sort` | `/v1/tmdb/discover` (infinite scroll) |
 | 推荐 | `#/discover`, `#/discover/{id}` | `/v1/discover`, `/v1/discover/{id}?page=`. Douban items without a TMDb id resolve through `/v1/media/resolve` |
 | 作品页 | `#/media/{type}/{id}` | `/v1/media/{type}/{id}`, `/…/related`. 订阅 → `POST /v1/subscriptions`. 自动入库 → `POST /v1/ingest/auto`, polled through `/v1/ingest/auto/{job}` |

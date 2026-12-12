@@ -15,9 +15,10 @@ import Img from '../components/ui/Img.vue'
 import { size } from '../fmt'
 import { coalesceSeeks, realTime, rawSeek } from '../player/seek'
 import { route as pickRoute, hlsPath, streams, defaultAudio, streamLabel, TEXT_SUBS, type Route, type Source, type Stream } from '../player/plan'
-import { assSupported, pickCjkFont, renderAss, setAssOffset } from '../player/ass'
+import { addAssEvents, assSupported, pickCjkFont, renderAss, setAssOffset } from '../player/ass'
 import { shiftCues, useSubOffset } from '../player/subOffset'
-import { toVtt } from '../player/subText'
+import { assCue, toVtt, vttSeconds } from '../player/subText'
+import { openEmbedded, type Embedded } from '../player/embedded'
 import OnlineSubs, { type OnlinePick } from '../components/player/OnlineSubs.vue'
 import SubTiming from '../components/player/SubTiming.vue'
 
@@ -79,6 +80,11 @@ const online = ref<OnlinePick | null>(null)
 const onlineBusy = ref('')
 let textTrack: TextTrack | null = null
 let blobUrl = ''
+// an embedded track: the server's reader (player/embedded.ts) and, without the ASS renderer, the element's own
+// text track its events go into as cues
+let embedded: Embedded | null = null
+let ownTrack: TextTrack | null = null
+let subGen = 0 // bumped by clearSubs: a reply for an earlier choice is dropped
 const fit = ref<'contain' | 'cover'>('contain')
 
 // playback state mirrored from the element
@@ -305,6 +311,10 @@ function dismissResumed() { resumed.value = 0; clearTimeout(resumedTimer) }
 
 // ---------- subtitles ----------
 function clearSubs() {
+  subGen++
+  embedded?.close()
+  embedded = null
+  if (ownTrack) for (const c of Array.from(ownTrack.cues || [])) ownTrack.removeCue(c)
   if (ass) { ass.destroy(); ass = null }
   vttUrl.value = ''
   cueHtml.value = []
@@ -345,11 +355,11 @@ async function chooseSub(index: number | null) {
   if (IMAGE_SUBS.has(codec)) { reload(); return } // burned in by Emby
   if (wasBurn) reload()
   if (!TEXT_SUBS.has(codec)) { subNote.value = '这种字幕格式不能在网页里显示'; return }
-  const slow = m.IsExternal ? '' : '正在从视频中提取字幕，首次需要 30–60 秒'
+  if (!m.IsExternal) { chooseEmbedded(m); return }
   if ((codec === 'ass' || codec === 'ssa') && assSupported()) {
     if (cjk === undefined) cjk = await pickCjkFont() // first time: the browser asks for font access (this is a click)
     if (cjk) {
-      subBusy.value = slow || '正在加载字幕'
+      subBusy.value = '正在加载字幕'
       try {
         const fonts = streams(src.value, 'Attachment').filter(a => a.DeliveryUrl).map(a => mediaUrl('/emby' + a.DeliveryUrl!.replace(/[?&]api_key=[^&]*/i, '')))
         const inst = await renderAss(video.value!, subPath(m, 'ass'), fonts, cjk, subShift())
@@ -361,12 +371,67 @@ async function chooseSub(index: number | null) {
     }
     subNote.value = '没有字体权限，特效字幕按纯文本显示'
   }
-  subBusy.value = slow
   vttUrl.value = subPath(m, 'vtt')
+}
+// An embedded track, read by the server from where the player is (player/embedded.ts): the ASS renderer (or the
+// text cues) starts with the header and takes the events as they arrive; a seek moves the reading (seekTo).
+async function chooseEmbedded(m: Stream) {
+  const index = m.Index, codec = String(m.Codec || '').toLowerCase()
+  const gen = subGen
+  let useAss = (codec === 'ass' || codec === 'ssa') && assSupported()
+  if (useAss && cjk === undefined) cjk = await pickCjkFont() // first time: the browser asks for font access (this is a click)
+  if (gen !== subGen) return
+  if (useAss && !cjk) { useAss = false; subNote.value = '没有字体权限，特效字幕按纯文本显示' }
+  subBusy.value = '正在读取字幕'
+  const t0 = performance.now()
+  const id = it.value.id, source = src.value.Id
+  let pending: string[] | null = [] // events that came before the renderer was ready
+  let inst: JASSUBType | null = null
+  const stale = () => gen !== subGen || !alive
+  const take = (lines: string[]) => {
+    if (inst) { addAssEvents(inst, lines, !!video.value?.paused).catch(e => console.warn('ASS events not added', e)); return }
+    const t = ownTrack!
+    for (const l of lines) {
+      const c = assCue(l)
+      if (c) t.addCue(new VTTCue(vttSeconds(c.a), vttSeconds(c.b), c.text))
+    }
+    shiftCues(t, subShift()) // the new cues get the offset; the others keep theirs
+    paintCues()
+  }
+  embedded = openEmbedded(id, source, index, base.value + (video.value?.currentTime || 0), {
+    async header(text) {
+      if (useAss && cjk) {
+        const fonts = streams(src.value, 'Attachment').map((_, i) => mediaUrl(`/v1/remux/sub/${encodeURIComponent(id)}/font/${i}?source=${encodeURIComponent(source)}`))
+        try { inst = await renderAss(video.value!, { content: text }, fonts, cjk, subShift()) } catch (e) { console.warn('ASS render failed, using text', e); subNote.value = '特效字幕加载失败，按纯文本显示' }
+        if (stale()) { inst?.destroy(); inst = null; return }
+        ass = inst
+      }
+      if (!inst) {
+        if (!ownTrack) ownTrack = video.value!.addTextTrack('subtitles')
+        useTrack(ownTrack)
+      }
+      const early = pending!
+      pending = null
+      if (early.length) take(early)
+    },
+    lines(lines) {
+      if (stale()) return
+      if (subBusy.value) { subBusy.value = ''; console.info(`embedded subtitle: first events after ${Math.round(performance.now() - t0)} ms`) }
+      if (pending) pending.push(...lines)
+      else take(lines)
+    },
+    error(msg) {
+      if (stale()) return
+      subBusy.value = ''
+      subNote.value = `未能读取字幕：${msg}`
+    },
+  })
 }
 function onTrackLoad(e: Event) {
   subBusy.value = ''
-  const t = (e.target as HTMLTrackElement).track
+  useTrack((e.target as HTMLTrackElement).track)
+}
+function useTrack(t: TextTrack) {
   t.mode = 'hidden'
   textTrack = t
   if (subOffset.value || base.value) { shiftCues(t, subShift()); paintCues() }
@@ -420,7 +485,7 @@ async function chooseOnline(o: OnlinePick) {
 }
 watch(panel, p => { if (p !== 'subs') subView.value = 'main' })
 function pickDefaultSub() {
-  // Only external tracks automatically: an embedded track makes Emby read the whole file from 115.
+  // Only external tracks automatically: an embedded track has the server read the whole file from 115.
   const ext = subtitles.value.filter(m => m.IsExternal && TEXT_SUBS.has(String(m.Codec).toLowerCase()))
   const zh = ext.find(m => /^(chi|zho|chs|cht|zh)/i.test(m.Language || '') || /中|简|繁/.test(m.DisplayTitle || ''))
   const def = ext.find(m => m.Index === src.value.DefaultSubtitleStreamIndex) || zh
@@ -440,6 +505,7 @@ function seekTo(t: number) {
   t = Math.min(Math.max(0, t), dur.value - 1)
   target.value = t
   cur.value = t
+  embedded?.at(t)
   if (plan.value.kind === 'remux' && !inBuffer(t - base.value)) {
     // outside what the stream has delivered: a new stream from there, once the seeking settles
     clearTimeout(remuxSeek)

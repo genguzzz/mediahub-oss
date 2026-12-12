@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/genguzzz/mediahub-oss/server-go/internal/config"
@@ -21,8 +22,9 @@ func TestRemuxRoutesRegister(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/embyadmin/stream/{id}/link", func(http.ResponseWriter, *http.Request) {})
 	registerRemux(mux, &config.Config{}, nil, func(context.Context, string, string, string) (string, int64, error) { return "", 0, nil })
-	for _, p := range []string{"/v1/remux/open/123", "/v1/remux/play/abc"} {
-		r, _ := http.NewRequest("GET", p, nil)
+	for _, p := range []string{"GET /v1/remux/open/123", "GET /v1/remux/play/abc", "GET /v1/remux/sub/123", "POST /v1/remux/sub/123/at", "GET /v1/remux/sub/123/font/0"} {
+		method, path, _ := strings.Cut(p, " ")
+		r, _ := http.NewRequest(method, path, nil)
 		if _, pat := mux.Handler(r); pat == "" {
 			t.Errorf("%s: no route", p)
 		}

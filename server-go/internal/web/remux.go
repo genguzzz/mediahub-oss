@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -60,18 +61,25 @@ type cdnFile struct {
 	used       time.Time
 	ready      chan struct{}
 	err        error
-	// 115 allows one open read per file (across links and User-Agents; a second gets 403). stop/done belong
-	// to the CDN read in progress; busyAt is when a read was refused although nothing of ours held the file.
-	stop   context.CancelFunc
-	done   chan struct{}
+	// 115 allows two open reads per file (across links and User-Agents; a third gets 403). Each of our readers
+	// has a lane of its own: "play" (the remux stream) and "sub" (embedded subtitles, subs.go), each with at
+	// most one CDN read, so with the browser's own direct-play read the file never has more than two.
+	// busyAt is when a read was refused although nothing of ours in that lane held the file.
+	lanes  map[string]*lane
 	busyAt time.Time
+}
+
+// lane: the CDN read in progress for one reader of a file.
+type lane struct {
+	stop context.CancelFunc
+	done chan struct{}
 }
 
 type statusErr struct{ code int }
 
 func (e statusErr) Error() string { return fmt.Sprintf("115 CDN 返回 %d", e.code) }
 
-const busyMsg = "115 拒绝读取：同一个文件同时只能有一个连接，它可能正在别处播放（其他标签页、设备或 Emby 自己的转码）"
+const busyMsg = "115 拒绝读取：同一个文件同时最多两个连接，它可能正在别处播放（其他标签页、设备或 Emby 自己的转码）"
 
 type remuxer struct {
 	resolve resolver
@@ -81,14 +89,20 @@ type remuxer struct {
 	files   map[string]*cdnFile
 	streams map[string]*remuxStream
 	sem     chan struct{}
+	subs    map[string]*subJob // embedded subtitle extractions (subs.go)
+	subDir  string
+	em      *emby.Client
 }
 
 func registerRemux(mux *http.ServeMux, cfg *config.Config, em *emby.Client, resolve resolver) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		slog.Warn("ffmpeg not found: audio remux off, those files play through Emby's transcode", "mod", "remux")
-		mux.HandleFunc("GET /v1/remux/open/{id}", func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "服务器没有 ffmpeg", http.StatusNotImplemented)
-		})
+		none := func(w http.ResponseWriter, r *http.Request) {
+			httpx.Write(w, http.StatusNotImplemented, map[string]string{"error": "服务器没有 ffmpeg"})
+		}
+		for _, p := range []string{"GET /v1/remux/open/{id}", "GET /v1/remux/sub/{id}", "POST /v1/remux/sub/{id}/at", "GET /v1/remux/sub/{id}/font/{n}"} {
+			mux.HandleFunc(p, none)
+		}
 		return
 	}
 	tr := &http.Transport{MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 20 * time.Second}
@@ -99,7 +113,8 @@ func registerRemux(mux *http.ServeMux, cfg *config.Config, em *emby.Client, reso
 			slog.Warn("PROXY_115 is not a URL, reaching the 115 CDN directly", "mod", "remux")
 		}
 	}
-	m := &remuxer{resolve: resolve, client: &http.Client{Transport: tr}, files: map[string]*cdnFile{}, streams: map[string]*remuxStream{}, sem: make(chan struct{}, maxRemuxes)}
+	m := &remuxer{resolve: resolve, client: &http.Client{Transport: tr}, files: map[string]*cdnFile{}, streams: map[string]*remuxStream{}, sem: make(chan struct{}, maxRemuxes),
+		subs: map[string]*subJob{}, subDir: filepath.Join(cfg.CacheDir, "subs"), em: em}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		slog.Error("remux: loopback listener failed", "mod", "remux", "err", err)
@@ -112,6 +127,7 @@ func registerRemux(mux *http.ServeMux, cfg *config.Config, em *emby.Client, reso
 	go m.sweep()
 	mux.HandleFunc("GET /v1/remux/open/{id}", httpx.JSON(func(w http.ResponseWriter, r *http.Request) (any, error) { return m.openStream(w, r, em) }))
 	mux.HandleFunc("GET /v1/remux/play/{sid}", m.attach)
+	m.registerSubs(mux)
 }
 
 // ---------- the browser's stream ----------
@@ -350,7 +366,7 @@ func (m *remuxer) open(ctx context.Context, id, source string) (*cdnFile, error)
 			}
 			delete(m.files, old.key)
 		}
-		f = &cdnFile{key: key, id: id, source: source, ready: make(chan struct{})}
+		f = &cdnFile{key: key, id: id, source: source, ready: make(chan struct{}), lanes: map[string]*lane{}}
 		m.files[key] = f
 		go m.load(f)
 	}
@@ -478,7 +494,11 @@ func (m *remuxer) serveRange(w http.ResponseWriter, r *http.Request) {
 	}
 	// the middle: stream from the CDN up to where the tail starts, then the tail from memory
 	upTo := min(to, f.tailAt-1)
-	n, err := m.readCDN(r.Context(), f, pos, upTo, w)
+	ln := r.URL.Query().Get("lane")
+	if ln != "sub" {
+		ln = "play"
+	}
+	n, err := m.readCDN(r.Context(), f, ln, pos, upTo, w)
 	if err != nil {
 		if r.Context().Err() == nil {
 			slog.Warn("remux: CDN read failed", "mod", "remux", "item", f.id, "at", pos, "err", err)
@@ -491,19 +511,25 @@ func (m *remuxer) serveRange(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// readCDN streams [from, to] of the file into w. A new read first ends the one before it (ffmpeg opens the
-// new connection before closing the old on a seek, and 115 would refuse it) and waits for it to close. A 403
+// readCDN streams [from, to] of the file into w. A new read in a lane first ends the lane's read before it
+// (ffmpeg opens the new connection before closing the old on a seek, and 115 would refuse a third) and waits
+// for it to close. A 403
 // just after that handoff is the old connection not yet gone at 115: asked again twice. One that stays is
 // either an expired link (resolved again once) or the file being read elsewhere (busyAt, said to the user).
-func (m *remuxer) readCDN(ctx context.Context, f *cdnFile, from, to int64, w io.Writer) (int64, error) {
+func (m *remuxer) readCDN(ctx context.Context, f *cdnFile, laneName string, from, to int64, w io.Writer) (int64, error) {
 	f.mu.Lock()
-	if f.stop != nil {
-		f.stop()
+	ln := f.lanes[laneName]
+	if ln == nil {
+		ln = &lane{}
+		f.lanes[laneName] = ln
 	}
-	prev := f.done
+	if ln.stop != nil {
+		ln.stop()
+	}
+	prev := ln.done
 	rctx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
-	f.stop, f.done = stop, done
+	ln.stop, ln.done = stop, done
 	f.mu.Unlock()
 	defer func() { stop(); close(done) }()
 	if prev != nil {
@@ -562,6 +588,7 @@ func (m *remuxer) sweep() {
 			}
 		}
 		m.mu.Unlock()
+		m.sweepSubs()
 	}
 }
 
