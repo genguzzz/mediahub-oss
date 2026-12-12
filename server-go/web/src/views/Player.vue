@@ -14,7 +14,7 @@ import { takeLink, warmLink } from '../player/warm'
 import Img from '../components/ui/Img.vue'
 import { size } from '../fmt'
 import { coalesceSeeks, realTime, rawSeek } from '../player/seek'
-import { route as pickRoute, dolbyVisionOnly, hlsPath, streams, defaultAudio, streamLabel, TEXT_SUBS, type Route, type Source, type Stream } from '../player/plan'
+import { route as pickRoute, dolbyVisionOnly, markInterleaved, SPLIT_WHY, hlsPath, streams, defaultAudio, streamLabel, TEXT_SUBS, type Route, type Source, type Stream } from '../player/plan'
 import { addAssEvents, assSupported, pickCjkFont, renderAss, setAssOffset } from '../player/ass'
 import { shiftCues, useSubOffset } from '../player/subOffset'
 import { assCue, toVtt, vttSeconds } from '../player/subText'
@@ -160,13 +160,18 @@ const conv = computed(() => {
   }
   const ahead = Math.max(0, buffered.value - cur.value)
   const state = waiting.value && !playing.value ? '正在准备' : ahead >= 1 ? `播放中，已缓冲 ${Math.round(ahead)} 秒` : '播放中'
+  const took = remuxStartMs.value ? `${state}，本段启动用时 ${(remuxStartMs.value / 1000).toFixed(1)} 秒` : state
+  if (p.kind === 'remux' && p.split) {
+    return { tag: '重新封装', title: '服务器重新封装', why: p.why === SPLIT_WHY ? `${SPLIT_WHY}，浏览器直接读取时要先下载几分钟后的数据，会一直转圈` : `${p.why}；${SPLIT_WHY}`, how: `服务器分别读取画面和声音，合成一路播放；画面不重新编码${p.why === SPLIT_WHY ? '' : '，声音转为 AAC 立体声'}`, state: took }
+  }
   return p.kind === 'remux'
-    ? { tag: '音频转换', title: '服务器转换音频', why: p.why, how: '画面直接播放，不重新编码；声音由服务器实时转为 AAC 立体声', state: remuxStartMs.value ? `${state}，本段启动用时 ${(remuxStartMs.value / 1000).toFixed(1)} 秒` : state }
+    ? { tag: '音频转换', title: '服务器转换音频', why: p.why, how: '画面直接播放，不重新编码；声音由服务器实时转为 AAC 立体声', state: took }
     : { tag: '转码', title: 'Emby 转码播放', why: p.why, how: p.videoCopy ? '画面直接复制，Emby 转换声音' : 'Emby 重新编码画面和声音', state }
 })
 const routeText = computed(() => {
   const p = plan.value
   if (p.kind === 'direct') return '当前：直接播放，从 115 读取原文件'
+  if (p.kind === 'remux' && p.split) return `当前：服务器重新封装播放（${p.why}）`
   if (p.kind === 'remux') return `当前：直接播放画面，服务器转换音频（${p.why}）`
   return `当前：转码播放，${p.why}${p.videoCopy ? '，仅转换音频' : ''}`
 })
@@ -277,6 +282,7 @@ async function load(at: number) {
     if (s.RunTimeTicks) dur.value = s.RunTimeTicks / 1e7
     const q = new URLSearchParams({ source: s.Id, t: at.toFixed(2) })
     if (r.audioIndex != null) q.set('audio', String(r.audioIndex))
+    if (r.split) q.set('split', '1')
     const st = await api<{ url: string; start: number; ms?: number }>(`/v1/remux/open/${encodeURIComponent(it.value.id)}?${q}`, { timeoutMs: 45000 })
       .catch(e => { fatal.value = { title: '未能转换音频播放', fix: 'transcode', detail: errText(e) }; return null })
     mark('remux')
@@ -631,9 +637,48 @@ function onKey(e: KeyboardEvent) {
 // forever without an error. After 12 s with no data while it should be playing, say so and offer a new link.
 let lastData = Date.now()
 const markData = () => { lastData = Date.now() }
+// A badly interleaved file (see plan.ts) crawls in direct play: a second of picture now and then while data keeps
+// arriving, so neither the waiting state lasts nor the watchdog below fires. What shows it: over 10 s of play,
+// under 5 s of progress, almost nothing buffered at the position, and data far past it (30 s+) still growing.
+// Then the file is remembered and played through the server's split remux from where it is.
+function farEnd(el: HTMLVideoElement) {
+  const t = el.currentTime, b = el.buffered
+  let here = 0, far = 0
+  for (let i = 0; i < b.length; i++) {
+    if (b.start(i) <= t + 0.5 && b.end(i) >= t) here = b.end(i) - t
+    else if (b.start(i) > t + 30) far = Math.max(far, b.end(i))
+  }
+  return here < 3 ? far : 0
+}
+let crawl: { at: number; t: number; far: number }[] = []
+function interleaveStall(el: HTMLVideoElement) {
+  if (el.paused || el.seeking) { crawl = []; return false }
+  crawl.push({ at: Date.now(), t: el.currentTime, far: farEnd(el) })
+  while (crawl.length && Date.now() - crawl[0].at > 10500) crawl.shift()
+  const a = crawl[0], z = crawl[crawl.length - 1]
+  if (!a || z.at - a.at < 9500 || z.t < a.t) return false // not 10 s of play yet, or a seek back
+  return z.t - a.t < 5 && a.far > 0 && z.far - a.far > 0.5
+}
 const stallTimer = window.setInterval(() => {
   const el = video.value
   if (!el || fatal.value || plan.value.kind === 'hls' || !el.getAttribute('src')) return
+  if (plan.value.kind === 'direct' && interleaveStall(el)) {
+    const t = filmTime(el)
+    console.warn('direct play: badly interleaved file, switching to the split remux', { t })
+    crawl = []
+    markInterleaved(src.value)
+    toast('这个文件的声音和画面在文件里相距很远，浏览器读不过来，已改由服务器重新封装播放')
+    load(t)
+    return
+  }
+  // the remux of such a file without split stalls too (one reader jumping between the two places)
+  if (plan.value.kind === 'remux' && !plan.value.split && waiting.value && !el.paused && Date.now() - lastData > 12000) {
+    const t = filmTime(el)
+    console.warn('remux stalled, trying the split remux', { t })
+    markInterleaved(src.value)
+    load(t)
+    return
+  }
   if (waiting.value && !el.paused && Date.now() - lastData > 12000) {
     console.warn('direct play stalled', { t: filmTime(el), ready: el.readyState, net: el.networkState })
     fatal.value = { title: '115 未返回数据', detail: '12 秒内没有收到视频数据，链接可能已失效或被限流。重新连接将获取新的链接。', stall: true }

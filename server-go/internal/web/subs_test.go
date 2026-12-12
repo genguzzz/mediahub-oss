@@ -62,7 +62,9 @@ func TestEmbeddedSubtitleStream(t *testing.T) {
 	cache := t.TempDir()
 	mux := http.NewServeMux()
 	registerRemux(mux, &config.Config{CacheDir: cache}, emby.New(em.URL, "k", "", "", ""),
-		func(context.Context, string, string, string) (string, int64, error) { return cdn.URL + "/f.mkv", 0, nil })
+		func(context.Context, string, string, string) (string, int64, error) {
+			return cdn.URL + "/f.mkv", 0, nil
+		})
 
 	get := func(path string) (int, string) {
 		rec := httptest.NewRecorder()

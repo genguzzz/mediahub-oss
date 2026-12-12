@@ -62,8 +62,10 @@ type cdnFile struct {
 	ready      chan struct{}
 	err        error
 	// 115 allows two open reads per file (across links and User-Agents; a third gets 403). Each of our readers
-	// has a lane of its own: "play" (the remux stream) and "sub" (embedded subtitles, subs.go), each with at
-	// most one CDN read, so with the browser's own direct-play read the file never has more than two.
+	// has a lane of its own: "play" (the remux stream; "audio" too when it reads the audio apart, split=1) and
+	// "sub" (embedded subtitles, subs.go), each with at
+	// most one CDN read, so with the browser's own direct-play read the file never has more than two. A split
+	// remux uses both, so embedded subtitles read at the same time are refused (and say so).
 	// busyAt is when a read was refused although nothing of ours in that lane held the file.
 	lanes  map[string]*lane
 	busyAt time.Time
@@ -169,7 +171,12 @@ func (m *remuxer) openStream(w http.ResponseWriter, r *http.Request, em *emby.Cl
 			ms = s
 		}
 	}
-	vcodec, arel, found := "", 0, false
+	// split=1: the file is badly interleaved (the audio for a moment sits far from its video in the file, e.g.
+	// 175 MB apart). One reader would jump between the two places for every chunk, each jump a new 115
+	// connection, and fall behind; so the video and the audio are read as two inputs, each going straight
+	// through its own part of the file in a lane of its own ("play" and "audio": 115's two reads per file).
+	split := q.Get("split") == "1"
+	vcodec, acodec, arel, found := "", "", 0, false
 	want, _ := strconv.Atoi(q.Get("audio"))
 	n := 0
 	for _, s := range ms.MediaStreams {
@@ -178,7 +185,7 @@ func (m *remuxer) openStream(w http.ResponseWriter, r *http.Request, em *emby.Cl
 			vcodec = strings.ToLower(s.Codec)
 		case s.Type == "Audio" && !s.IsExternal:
 			if !found && (q.Get("audio") == "" || s.Index == want) {
-				arel, found = n, true
+				arel, found, acodec = n, true, strings.ToLower(s.Codec)
 			}
 			n++
 		}
@@ -216,14 +223,30 @@ func (m *remuxer) openStream(w http.ResponseWriter, r *http.Request, em *emby.Cl
 	if at > 0 {
 		args = append(args, "-noaccurate_seek", "-ss", strconv.FormatFloat(at, 'f', 2, 64))
 	}
-	args = append(args, "-i", m.base+f.key, "-map", "0:v:0", "-map", fmt.Sprintf("0:a:%d", arel), "-c:v", "copy")
+	if split {
+		// the same -ss on both: each input is the whole file, so each seeks to the same video keyframe
+		// (the audio of the second follows it) and the two stay in step (checked: the copied audio packets are
+		// the source's from that keyframe on)
+		args = append(args, "-i", m.base+f.key)
+		if at > 0 {
+			args = append(args, "-noaccurate_seek", "-ss", strconv.FormatFloat(at, 'f', 2, 64))
+		}
+		args = append(args, "-i", m.base+f.key+"?lane=audio", "-map", "0:v:0", "-map", fmt.Sprintf("1:a:%d", arel), "-c:v", "copy")
+	} else {
+		args = append(args, "-i", m.base+f.key, "-map", "0:v:0", "-map", fmt.Sprintf("0:a:%d", arel), "-c:v", "copy")
+	}
 	switch vcodec {
 	case "hevc", "h265":
 		args = append(args, "-tag:v", "hvc1")
 	case "h264", "avc":
 		args = append(args, "-tag:v", "avc1")
 	}
-	args = append(args, "-c:a", "aac", "-b:a", "256k", "-ac", "2", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
+	if split && acodec == "aac" {
+		args = append(args, "-c:a", "copy") // the browser plays it as it is; only the order was wrong
+	} else {
+		args = append(args, "-c:a", "aac", "-b:a", "256k", "-ac", "2")
+	}
+	args = append(args, "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
 		"-f", "mp4", "-movflags", "empty_moov+default_base_moof+frag_keyframe", "-frag_duration", "1000000", "pipe:1")
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
@@ -495,7 +518,7 @@ func (m *remuxer) serveRange(w http.ResponseWriter, r *http.Request) {
 	// the middle: stream from the CDN up to where the tail starts, then the tail from memory
 	upTo := min(to, f.tailAt-1)
 	ln := r.URL.Query().Get("lane")
-	if ln != "sub" {
+	if ln != "sub" && ln != "audio" {
 		ln = "play"
 	}
 	n, err := m.readCDN(r.Context(), f, ln, pos, upTo, w)

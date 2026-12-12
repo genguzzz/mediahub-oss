@@ -12,7 +12,7 @@ export interface Stream { Type: string; Index: number; Codec?: string; Language?
 export interface Source { Id: string; Name?: string; Container?: string; Size?: number; MediaStreams?: Stream[]; DefaultAudioStreamIndex?: number; DefaultSubtitleStreamIndex?: number; RunTimeTicks?: number }
 
 // remux: the picture plays as is, the server converts only the audio (/v1/remux); hls: Emby re-encodes the picture.
-export type Route = { kind: 'direct' } | { kind: 'remux'; audioIndex?: number; why: string } | { kind: 'hls'; videoCopy: boolean; audioIndex?: number; burnSub?: number; why: string }
+export type Route = { kind: 'direct' } | { kind: 'remux'; audioIndex?: number; why: string; split?: boolean } | { kind: 'hls'; videoCopy: boolean; audioIndex?: number; burnSub?: number; why: string }
 
 const CONTAINER: Record<string, string> = { mkv: 'video/x-matroska', matroska: 'video/x-matroska', webm: 'video/webm', mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/mp4' }
 const VIDEO: Record<string, string> = { h264: 'avc1.640028', avc: 'avc1.640028', hevc: 'hvc1.1.6.L120.90', h265: 'hvc1.1.6.L120.90', av1: 'av01.0.08M.08', vp9: 'vp09.00.40.08', vp8: 'vp8' }
@@ -45,6 +45,23 @@ export function videoOk(s: Source) {
 export const dolbyVisionOnly = (s: Source) => /^DoviProfile5/i.test(streams(s, 'Video')[0]?.ExtendedVideoSubType || '')
 export const audioOk = (a?: Stream) => !a || (!!AUDIO[lc(a.Codec)] && can(AUDIO[lc(a.Codec)]))
 
+/**
+ * A badly interleaved file: the audio for a moment sits far from its video in the file (an MP4 seen with the audio
+ * 175 MB behind). A browser reads the file in order, so to play one second it downloads minutes ahead and stalls
+ * with a spinner while data keeps arriving. Emby does not report it; the player spots it while playing (see
+ * Player.vue) and remembers the file here, so the next play goes straight to the server, which reads the video and
+ * the audio apart and plays them as one stream (remux split).
+ */
+const SPLIT_KEY = 'mh.interleaved'
+function splitSet(): string[] { try { return JSON.parse(localStorage.getItem(SPLIT_KEY) || '[]') } catch { return [] } }
+export const badlyInterleaved = (s: Source) => splitSet().includes(s.Id)
+export function markInterleaved(s: Source) {
+  const l = splitSet().filter(x => x !== s.Id)
+  l.push(s.Id)
+  localStorage.setItem(SPLIT_KEY, JSON.stringify(l.slice(-200)))
+}
+export const SPLIT_WHY = '文件的声音和画面在文件里相距很远'
+
 /** The route for this source, audio track and burned-in subtitle (image subtitles only). */
 export function route(s: Source, audioIndex?: number, burnSub?: number): Route {
   const def = defaultAudio(s)
@@ -52,7 +69,9 @@ export function route(s: Source, audioIndex?: number, burnSub?: number): Route {
   const vOk = videoOk(s)
   if (burnSub != null) return { kind: 'hls', videoCopy: false, audioIndex: audio?.Index, burnSub, why: '图形字幕需合成到画面' }
   if (!vOk) return { kind: 'hls', videoCopy: false, audioIndex: audio?.Index, why: '浏览器不支持该视频格式' }
-  if (!audioOk(audio)) return { kind: 'remux', audioIndex: audio?.Index, why: `浏览器不支持 ${audio?.Codec?.toUpperCase()} 音频` }
+  const split = badlyInterleaved(s)
+  if (!audioOk(audio)) return { kind: 'remux', audioIndex: audio?.Index, why: `浏览器不支持 ${audio?.Codec?.toUpperCase()} 音频`, split }
+  if (split) return { kind: 'remux', audioIndex: audio?.Index, why: SPLIT_WHY, split }
   if (audio && def && audio.Index !== def.Index) return { kind: 'remux', audioIndex: audio.Index, why: '所选音轨需要转换' }
   return { kind: 'direct' }
 }

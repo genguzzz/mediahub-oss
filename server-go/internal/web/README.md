@@ -60,6 +60,20 @@ the state (preparing, or playing with N seconds buffered, and how long this stre
 stream breaks off (a server restart, a dropped connection: MediaError 2), the player opens it again where it stopped
 with a toast, at most once a minute; a second break within the minute shows the error card.
 
+**Badly interleaved files** (`split=1`). Some MP4s are muxed so that the audio for a moment sits far from its video in
+the file (one seen: the same at 0 s, the audio 175 MB behind the video at 14:30, the gap growing). A browser reads in
+file order, so to play one second it downloads minutes ahead: it crawls a second at a time with a spinner while data
+keeps arriving, so neither the waiting state nor the 12 s watchdog fires. Emby does no better (its transcode of that
+file ran at 0.013× from one reader jumping between the two places, every jump a new 115 connection), and our one-lane
+remux produced nothing for the same reason. The player spots it in direct play (over 10 s of play under 5 s of
+progress, almost nothing buffered at the position, data 30 s+ past it still growing), remembers the source in
+`localStorage` (`mh.interleaved`) and plays it through `/v1/remux/open/{id}?split=1`: ffmpeg opens the file twice,
+video from the first input (lane `play`) and audio from the second (lane `audio`), so each reads straight through its
+own part of the file (about 190 Mbit/s here, the film needs 3.8). Both inputs seek to the same video keyframe, so they
+stay in step (the copied audio packets are the source's from that keyframe). AAC is copied, other audio converted as
+usual. A non-split remux that stalls 12 s switches to split too. The tag says 重新封装. Split uses both of 115's reads,
+so embedded subtitles read at the same time are refused.
+
 **Dolby Vision profile 5** (Emby `ExtendedVideoSubType` `DoviProfile5x`, typical of streaming WEB-DLs named `DV`
 without `HDR10`) has no HDR10/SDR base layer; Chromium decodes it as plain HEVC and the picture is green and purple.
 Emby's transcode on this server only scales (no Dolby Vision reshaping or tone mapping), and doing it ourselves
