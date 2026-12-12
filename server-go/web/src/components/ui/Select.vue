@@ -24,7 +24,8 @@ const current = computed(() => props.options.find(o => o.value === model.value))
       <SelectIcon as-child><ChevronDown :size="14" class="chev" /></SelectIcon>
     </SelectTrigger>
     <SelectPortal>
-      <SelectContent class="sel-content" position="popper" :side-offset="6" align="start">
+      <!-- no body lock: locking hides the scrollbar and the whole page shifts sideways -->
+      <SelectContent class="sel-content" position="popper" :side-offset="6" align="start" :body-lock="false">
         <SelectViewport class="sel-vp">
           <SelectGroup v-for="[g, opts] in groups" :key="g">
             <SelectLabel v-if="g" class="sel-group">{{ g }}</SelectLabel>

@@ -22,13 +22,17 @@ export const scrollBehavior: RouterScrollBehavior = async (_to, _from, saved) =>
 }
 
 /**
- * `key()` while the page's own route (the path it was opened at) is current, else the last such value. A
+ * `key()` while the page's own route is current (see `mine` below), else the last such value. A
  * kept-alive page watches this instead of the route, so it does not load another page's query while hidden
  * and does not load again when it comes back to the query it already shows.
  */
 export function pageKey(key: () => string) {
   const route = useRoute()
+  // A page with meta.key (媒体库, 管理) stays one page while its address changes: it is current while its route
+  // is. Any other page is one instance per address (a detail page per work): current only at that address.
+  const record = route.matched[route.matched.length - 1]
   const path = route.path
+  const mine = () => (record?.meta.key ? route.matched[route.matched.length - 1] === record : route.path === path)
   let last = ''
-  return computed(() => (route.path === path ? (last = key()) : last))
+  return computed(() => (mine() ? (last = key()) : last))
 }
