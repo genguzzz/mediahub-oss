@@ -113,7 +113,7 @@ and later answered from there at once; files unused for 30 days are removed. A f
 with its reason (`; error: …`, shown as 未能读取字幕：…); choosing the track again starts over. Measured on
 the deployment host (名侦探柯南：高速公路的堕天使, 6.5 GB MKV, two ASS tracks, 18 font subsets 3.3 MB): first events 7–9 s after
 choosing a track on a file the server had not opened (OpenList link, head and index, fonts); a seek to a part
-not read yet, 5.3 s to the first event there; the whole track read in about 100 s, a 241 MB episode in 16 s.
+not read yet, 5.3 s to the first event there; the whole 6.5 GB file read in 4.6 minutes (about 24× playback), a 265 MB episode in 15 s.
 
 ## Accounts (`internal/auth`)
 
