@@ -169,7 +169,7 @@ func (s *Service) createInvite(w http.ResponseWriter, r *http.Request) (any, err
 	if err := s.st.Put(inviteColl, iv.ID, iv); err != nil {
 		return nil, err
 	}
-	log.Info("invite created", "id", iv.ID, "uses", iv.MaxUses, "days", b.Days, "by", iv.CreatedBy)
+	log().Info("invite created", "id", iv.ID, "uses", iv.MaxUses, "days", b.Days, "by", iv.CreatedBy)
 	return map[string]any{"invite": s.inviteView(iv)}, nil
 }
 
@@ -195,7 +195,7 @@ func (s *Service) revokeInvite(w http.ResponseWriter, r *http.Request) (any, err
 	if !found {
 		return nil, httpx.Errf(404, "没有这个邀请码")
 	}
-	log.Info("invite revoked", "id", id, "by", s.actorName(r))
+	log().Info("invite revoked", "id", id, "by", s.actorName(r))
 	return map[string]any{"ok": true}, nil
 }
 
@@ -207,7 +207,7 @@ func (s *Service) deleteInvite(w http.ResponseWriter, r *http.Request) (any, err
 	if err := s.st.Delete(inviteColl, id); err != nil {
 		return nil, err
 	}
-	log.Info("invite deleted", "id", id, "by", s.actorName(r))
+	log().Info("invite deleted", "id", id, "by", s.actorName(r))
 	return map[string]any{"ok": true}, nil
 }
 

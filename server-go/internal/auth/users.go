@@ -45,7 +45,7 @@ func (s *Service) register(w http.ResponseWriter, r *http.Request) (any, error) 
 	iv, err := s.checkInvite(b.Code)
 	if err != nil {
 		s.regMu.Unlock()
-		log.Info("register refused", "reason", err.Error())
+		log().Info("register refused", "reason", err.Error())
 		return nil, err
 	}
 	u, err := s.newAccount(r.Context(), b.Username, b.Password)
@@ -59,9 +59,9 @@ func (s *Service) register(w http.ResponseWriter, r *http.Request) (any, error) 
 	})
 	s.regMu.Unlock()
 	if err != nil {
-		log.Warn("register: invite use not recorded", "invite", iv.ID, "user", u.Name, "err", err)
+		log().Warn("register: invite use not recorded", "invite", iv.ID, "user", u.Name, "err", err)
 	}
-	log.Info("registered", "user", u.Name, "invite", iv.ID)
+	log().Info("registered", "user", u.Name, "invite", iv.ID)
 	out, err := s.signIn(w, r, b.Username, b.Password, b.Bearer)
 	if err != nil {
 		return nil, httpx.Errf(502, "已注册，但未能登录：%s。请稍后用新账号登录", err.Error())
@@ -87,7 +87,7 @@ func (s *Service) newAccount(ctx context.Context, name, password string) (*emby.
 			return nil, upstream("读取模板用户", err)
 		}
 		if t == nil {
-			log.Warn("EMBY_USER_TEMPLATE not found in Emby")
+			log().Warn("EMBY_USER_TEMPLATE not found in Emby")
 			return nil, httpx.Errf(500, "找不到模板用户（EMBY_USER_TEMPLATE），请管理员检查设置")
 		}
 		if tpl, err = s.em.Policy(ctx, t.ID); err != nil {
@@ -103,9 +103,9 @@ func (s *Service) newAccount(ctx context.Context, name, password string) (*emby.
 		return nil, upstream("创建 Emby 用户", err)
 	}
 	undo := func(step string, err error) (*emby.User, error) {
-		log.Warn("new account: step failed, removing the user", "user", name, "step", step, "err", err)
+		log().Warn("new account: step failed, removing the user", "user", name, "step", step, "err", err)
 		if derr := s.em.DeleteUser(context.WithoutCancel(ctx), u.ID); derr != nil {
-			log.Error("new account: half-made Emby user left behind", "user", name, "err", derr)
+			log().Error("new account: half-made Emby user left behind", "user", name, "err", derr)
 		}
 		return nil, upstream(step, err)
 	}
@@ -123,7 +123,7 @@ func (s *Service) newAccount(ctx context.Context, name, password string) (*emby.
 	if err := s.em.SetPolicy(ctx, u.ID, pol); err != nil {
 		return undo("设置权限", err)
 	}
-	log.Info("account created", "user", u.Name, "template", s.cfg.UserTemplate != "")
+	log().Info("account created", "user", u.Name, "template", s.cfg.UserTemplate != "")
 	return u, nil
 }
 
@@ -191,7 +191,7 @@ func (s *Service) createUser(w http.ResponseWriter, r *http.Request) (any, error
 	if err != nil {
 		return nil, err
 	}
-	log.Info("user created by admin", "user", u.Name, "by", s.actorName(r))
+	log().Info("user created by admin", "user", u.Name, "by", s.actorName(r))
 	return map[string]any{"ok": true, "user": map[string]any{"id": u.ID, "name": u.Name}}, nil
 }
 
@@ -241,9 +241,9 @@ func (s *Service) deleteUser(w http.ResponseWriter, r *http.Request) (any, error
 	}
 	n := s.endSessions(r.Context(), id, false, "") // Emby drops the user's tokens with the user
 	if err := s.st.Delete(PrefsColl, id); err != nil {
-		log.Warn("delete user: settings not removed", "user", u.Name, "err", err)
+		log().Warn("delete user: settings not removed", "user", u.Name, "err", err)
 	}
-	log.Info("user deleted", "user", u.Name, "sessions", n, "by", s.actorName(r))
+	log().Info("user deleted", "user", u.Name, "sessions", n, "by", s.actorName(r))
 	return map[string]any{"ok": true, "sessions": n}, nil
 }
 
@@ -278,7 +278,7 @@ func (s *Service) setDisabled(w http.ResponseWriter, r *http.Request) (any, erro
 	if b.Disabled {
 		n = s.endSessions(r.Context(), id, true, "")
 	}
-	log.Info("user disabled set", "user", name, "disabled", b.Disabled, "sessions", n, "by", s.actorName(r))
+	log().Info("user disabled set", "user", name, "disabled", b.Disabled, "sessions", n, "by", s.actorName(r))
 	return map[string]any{"ok": true, "sessions": n}, nil
 }
 
@@ -305,6 +305,6 @@ func (s *Service) resetPassword(w http.ResponseWriter, r *http.Request) (any, er
 		keep = p.id
 	}
 	n := s.endSessions(r.Context(), id, true, keep)
-	log.Info("password reset", "user", id, "sessions", n, "by", s.actorName(r))
+	log().Info("password reset", "user", id, "sessions", n, "by", s.actorName(r))
 	return map[string]any{"ok": true, "sessions": n}, nil
 }

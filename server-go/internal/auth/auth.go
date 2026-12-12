@@ -28,7 +28,8 @@ import (
 	"github.com/genguzzz/mediahub-oss/server-go/internal/store"
 )
 
-var log = slog.With("mod", "auth")
+// log is read at call time: main sets the JSON handler after package init.
+func log() *slog.Logger { return slog.Default().With("mod", "auth") }
 
 const (
 	CookieName   = "mh_session"
@@ -177,10 +178,12 @@ func (s *Service) Check(w http.ResponseWriter, r *http.Request) (*http.Request, 
 		return r, false
 	}
 	if pr.Cookie && !safeMethod(r.Method) && !sameOrigin(r) {
+		log().Warn("refused: cookie request from another origin", "user", pr.Session.Name, "path", p, "origin", r.Header.Get("Origin"))
 		httpx.Write(w, 403, map[string]string{"error": "请求来源不对"})
 		return r, false
 	}
 	if !pr.Admin() && !UserAllowed(r.Method, p) {
+		log().Info("refused: needs admin", "user", pr.Session.Name, "method", r.Method, "path", p)
 		httpx.Write(w, 403, map[string]string{"error": "需要管理员权限"})
 		return r, false
 	}
@@ -227,7 +230,7 @@ func (s *Service) load(ctx context.Context, id string) (*Session, bool) {
 	now := s.now()
 	if now.Sub(time.Unix(ss.Seen, 0)) > s.ttl() {
 		_ = s.st.Delete(sessionColl, id)
-		log.Info("session expired", "user", ss.Name)
+		log().Info("session expired", "user", ss.Name)
 		return nil, false
 	}
 	dirty := now.Sub(time.Unix(ss.Seen, 0)) > touchEvery
@@ -237,23 +240,23 @@ func (s *Service) load(ctx context.Context, id string) (*Session, bool) {
 		switch {
 		case err == nil && u.Policy.IsDisabled:
 			_ = s.st.Delete(sessionColl, id)
-			log.Info("session ended: user disabled", "user", ss.Name)
+			log().Info("session ended: user disabled", "user", ss.Name)
 			return nil, false
 		case err == nil:
 			ss.Admin, ss.Name, ss.Checked, dirty = u.Policy.IsAdministrator, u.Name, now.Unix(), true
 		case errors.As(err, &ue) && (ue.Status == 401 || ue.Status == 403 || ue.Status == 404):
 			_ = s.st.Delete(sessionColl, id)
-			log.Info("session ended: Emby token no longer valid", "user", ss.Name, "status", ue.Status)
+			log().Info("session ended: Emby token no longer valid", "user", ss.Name, "status", ue.Status)
 			return nil, false
 		default:
 			// Emby unreachable: keep the session as last checked, try again on the next request.
-			log.Warn("session check failed", "user", ss.Name, "err", err)
+			log().Warn("session check failed", "user", ss.Name, "err", err)
 		}
 	}
 	if dirty {
 		ss.Seen = now.Unix()
 		if err := s.st.Put(sessionColl, id, &ss); err != nil {
-			log.Warn("session touch failed", "err", err)
+			log().Warn("session touch failed", "err", err)
 		}
 	}
 	return &ss, true

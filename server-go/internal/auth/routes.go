@@ -75,14 +75,14 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request, name, password 
 	if err != nil {
 		var ue *httpx.UpstreamError
 		if errors.As(err, &ue) && (ue.Status == 401 || ue.Status == 403 || ue.Status == 400 || ue.Status == 404) {
-			log.Info("login refused", "user", name, "status", ue.Status)
+			log().Info("login refused", "user", name, "status", ue.Status)
 			return nil, httpx.BadRequest("用户名或密码不正确，或者账号已被禁用")
 		}
 		var he *httpx.Error
 		if errors.As(err, &he) {
 			return nil, err
 		}
-		log.Warn("login: Emby unreachable", "err", err)
+		log().Warn("login: Emby unreachable", "err", err)
 		return nil, httpx.Errf(502, "未能连接 Emby，请稍后再试")
 	}
 	if a.User.Policy.IsDisabled {
@@ -97,7 +97,7 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request, name, password 
 		return nil, err
 	}
 	s.pruneExpired()
-	log.Info("login", "user", ss.Name, "admin", ss.Admin, "bearer", asBearer)
+	log().Info("login", "user", ss.Name, "admin", ss.Admin, "bearer", asBearer)
 	out := map[string]any{"user": s.userView(ss)}
 	if asBearer {
 		out["token"] = tok
@@ -116,7 +116,7 @@ func (s *Service) setCookie(w http.ResponseWriter, value string, maxAge int) {
 func (s *Service) pruneExpired() {
 	all, err := store.List[Session](s.st, sessionColl)
 	if err != nil {
-		log.Warn("session prune failed", "err", err)
+		log().Warn("session prune failed", "err", err)
 		return
 	}
 	for id, ss := range all {
@@ -139,12 +139,12 @@ func (s *Service) logout(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	_ = s.st.Delete(sessionColl, p.id)
 	if err := s.em.Logout(r.Context(), p.Session.EmbyToken); err != nil {
-		log.Warn("logout: Emby token not revoked", "user", p.Session.Name, "err", err)
+		log().Warn("logout: Emby token not revoked", "user", p.Session.Name, "err", err)
 	}
 	if p.Cookie {
 		s.setCookie(w, "", -1)
 	}
-	log.Info("logout", "user", p.Session.Name)
+	log().Info("logout", "user", p.Session.Name)
 	return map[string]any{"ok": true}, nil
 }
 
@@ -192,7 +192,7 @@ func AdultAllowed(ctx context.Context, st *store.Store) bool {
 func (s *Service) endSessions(ctx context.Context, uid string, revoke bool, keep string) int {
 	all, err := store.List[Session](s.st, sessionColl)
 	if err != nil {
-		log.Warn("end sessions: list failed", "err", err)
+		log().Warn("end sessions: list failed", "err", err)
 		return 0
 	}
 	n := 0
@@ -204,7 +204,7 @@ func (s *Service) endSessions(ctx context.Context, uid string, revoke bool, keep
 		n++
 		if revoke {
 			if err := s.em.Logout(ctx, ss.EmbyToken); err != nil {
-				log.Warn("end sessions: Emby token not revoked", "user", ss.Name, "err", err)
+				log().Warn("end sessions: Emby token not revoked", "user", ss.Name, "err", err)
 			}
 		}
 	}

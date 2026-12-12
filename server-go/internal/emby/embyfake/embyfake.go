@@ -152,6 +152,10 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		id := f.addUser(name, "", false)
 		write(w, 200, userJSON(f.Users[id]))
+	case r.Method == "GET" && p == "/Library/VirtualFolders" && admin:
+		write(w, 200, []any{})
+	case r.Method == "GET" && p == "/System/Info" && admin:
+		write(w, 200, map[string]any{"ServerName": "fake", "Version": "4.8"})
 	case r.Method == "GET" && p == "/Library/SelectableMediaFolders" && admin:
 		write(w, 200, []any{map[string]any{"Id": "1", "Guid": "g-movies", "Name": "电影"}, map[string]any{"Id": "2", "Guid": "g-av", "Name": "AV"}})
 	case len(seg) >= 2 && seg[0] == "Users":
@@ -192,6 +196,8 @@ func (f *Fake) userRoute(w http.ResponseWriter, r *http.Request, u *User, rest [
 	case len(rest) == 1 && rest[0] == "Policy" && r.Method == "POST" && admin:
 		u.Policy = body
 		write(w, 204, nil)
+	case len(rest) == 1 && rest[0] == "Views" && r.Method == "GET":
+		write(w, 200, map[string]any{"Items": []any{}})
 	case len(rest) == 2 && rest[0] == "Items" && r.Method == "GET":
 		write(w, 200, map[string]any{"Id": rest[1], "Name": "条目 " + rest[1], "Type": "Movie",
 			"UserData": map[string]any{"PlaybackPositionTicks": u.Positions[rest[1]]}})
