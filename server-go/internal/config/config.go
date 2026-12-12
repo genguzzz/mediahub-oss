@@ -1,5 +1,6 @@
 // Package config: every setting comes from the environment (server-go/.env.example lists them). Secrets never live
-// in the repo. One process holds what the Node server, MoviePilot and the Prowlarr115 plugin held before.
+// in the repo. One process holds what the Node server, MoviePilot (TMDb, subscriptions, RSS, history) and the
+// Prowlarr115 plugin held before; nothing here talks to MoviePilot.
 package config
 
 import (
@@ -58,7 +59,11 @@ type Config struct {
 
 	Policy string // optional JSON overriding the selection policy
 
-	SubscribeEvery int // minutes between subscription searches (0 = off)
+	SubscribeEvery int      // minutes between full searches of every running subscription (0 = off)
+	RSSEvery       int      // minutes between RSS checks of the release feeds (0 = off)
+	AutoSubscribe  string   // "bangumi" = subscribe this season's new anime once a day; "" = off
+	SubMaxTotal    int      // the helper skips runs longer than this many episodes
+	SubBlock       []string // the helper skips titles containing any of these
 }
 
 func env(k, def string) string {
@@ -96,7 +101,7 @@ func Load() (*Config, error) {
 		QBURL: strings.TrimRight(os.Getenv("QB_URL"), "/"), QBUser: os.Getenv("QB_USER"), QBPass: os.Getenv("QB_PASS"),
 		BufferLocal: env("BUFFER_LOCAL", "/downloads/.mediahub-buffer"), BufferOL: env("BUFFER_OL", "/buffer"),
 
-		FlareSolverrURL: env("FLARESOLVERR_URL", "http://flaresolverr:8191/v1"),
+		FlareSolverrURL: strings.TrimRight(os.Getenv("FLARESOLVERR_URL"), "/"), // no default host, see .env.example
 		SourceProxy:     os.Getenv("SOURCE_PROXY"), IndexProxy: os.Getenv("INDEX_PROXY"),
 		PlayerUA: env("PLAYER_UA", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"),
 		Policy:   os.Getenv("POLICY"),
@@ -105,6 +110,17 @@ func Load() (*Config, error) {
 	c.EmbyPlayURL = strings.TrimRight(env("EMBY_PLAY_URL", c.EmbyURL), "/")
 	c.BufferMaxGB, _ = strconv.ParseFloat(env("BUFFER_MAX_GB", "20"), 64)
 	c.SubscribeEvery, _ = strconv.Atoi(env("SUBSCRIBE_EVERY_MIN", "240"))
+	c.RSSEvery, _ = strconv.Atoi(env("RSS_EVERY_MIN", "30"))
+	c.AutoSubscribe = strings.ToLower(strings.TrimSpace(os.Getenv("AUTO_SUBSCRIBE")))
+	if c.AutoSubscribe != "" && c.AutoSubscribe != "bangumi" {
+		return nil, fmt.Errorf("AUTO_SUBSCRIBE=%q: only \"bangumi\" (or empty for off) is supported", c.AutoSubscribe)
+	}
+	c.SubMaxTotal, _ = strconv.Atoi(env("SUBSCRIBE_MAX_TOTAL", "100"))
+	for _, s := range strings.Split(os.Getenv("SUBSCRIBE_BLOCK"), ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			c.SubBlock = append(c.SubBlock, s)
+		}
+	}
 	for _, s := range strings.Split(os.Getenv("EXCLUDE_INDEXERS"), ",") {
 		if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
 			c.ExcludeIndexers = append(c.ExcludeIndexers, n)

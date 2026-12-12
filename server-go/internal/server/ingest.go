@@ -615,7 +615,32 @@ func (s *S) registerPipeline(mux *http.ServeMux) {
 		slog.Info("reselect", "mod", "server", "hash", h[:8], "next", res["hash"], "buffer", b.Buffer)
 		return res, nil
 	}))
-	mux.Handle("POST /v1/pipeline/{hash}/retarget", notYet("改为另一部"))
+	// A task landed under the wrong work: move its 115 files to another work's folder and rebuild the strm.
+	mux.HandleFunc("POST /v1/pipeline/{hash}/retarget", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		h, err := hashParam(r)
+		if err != nil {
+			return nil, err
+		}
+		var b struct {
+			TmdbID int    `json:"tmdbid"`
+			Type   string `json:"type"`
+			Season *int   `json:"season"`
+			DryRun bool   `json:"dryRun"`
+		}
+		if err := httpx.Body(r, &b); err != nil || b.TmdbID <= 0 || (b.Type != "movie" && b.Type != "tv") || (b.Season != nil && *b.Season < 0) {
+			return nil, httpx.BadRequest("")
+		}
+		m, err := s.TMDb.Detail(r.Context(), b.Type, b.TmdbID)
+		if err != nil {
+			return map[string]any{"ok": false, "error": "TMDb 识别失败：" + err.Error()}, nil
+		}
+		res, err := s.Pipe.Retarget(r.Context(), h, m, b.Season, b.DryRun)
+		slog.Info("retarget", "mod", "server", "hash", h[:8], "tmdbid", b.TmdbID, "dry", b.DryRun, "err", err)
+		if err != nil {
+			return map[string]any{"ok": false, "error": err.Error()}, nil
+		}
+		return res, nil
+	}))
 	mux.HandleFunc("GET /v1/blacklist", j(func(w http.ResponseWriter, r *http.Request) (any, error) { return s.Pipe.BlacklistView(), nil }))
 	mux.HandleFunc("POST /v1/blacklist/remove", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var b struct {
@@ -740,6 +765,26 @@ func (s *S) registerSubs(mux *http.ServeMux) {
 			return map[string]any{"ok": false, "message": err.Error(), "id": nil}, nil
 		}
 		return res, nil
+	}))
+	// What the background subscription jobs did last: the RSS check and the auto-subscribe helper.
+	mux.HandleFunc("GET /v1/subscriptions/status", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		return map[string]any{
+			"search": map[string]any{"everyMin": s.Cfg.SubscribeEvery},
+			"rss":    map[string]any{"everyMin": s.Cfg.RSSEvery, "last": s.Subs.RSSLast()},
+			"auto": map[string]any{"source": s.Cfg.AutoSubscribe, "enabled": s.Cfg.AutoSubscribe != "", "maxTotal": s.Cfg.SubMaxTotal,
+				"block": s.Cfg.SubBlock, "last": s.Subs.AutoLast()},
+		}, nil
+	}))
+	mux.HandleFunc("POST /v1/subscriptions/rss/run", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		go s.Subs.RSSOnce(context.Background())
+		return map[string]any{"ok": true, "message": "已开始检查 RSS，结果见订阅状态"}, nil
+	}))
+	mux.HandleFunc("POST /v1/subscriptions/auto/run", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if s.Cfg.AutoSubscribe == "" {
+			return map[string]any{"ok": false, "message": "自动订阅没有开启（设置 AUTO_SUBSCRIBE=bangumi）"}, nil
+		}
+		go s.Subs.AutoRun(context.Background())
+		return map[string]any{"ok": true, "message": "已开始自动订阅，结果见订阅状态"}, nil
 	}))
 	mux.HandleFunc("DELETE /v1/subscriptions/{id}", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		id, err := pathInt(r, "id")
@@ -918,6 +963,17 @@ func (s *S) runHealth(ctx context.Context) map[string]any {
 	if at := s.Pipe.RoundAt; at != 0 && nowT-at > 15*60 {
 		add("stuck", "下载跟踪卡住", []map[string]any{{"id": "track", "title": fmt.Sprintf("一轮跟踪已运行 %d 分钟", (nowT-at)/60), "detail": ""}}, "error", "卡住期间下载完成的任务都不会继续；看服务端日志，必要时重启")
 	}
+	// subscription jobs: feeds that failed in the last RSS check, and an auto-subscribe run that failed
+	var subJobs []map[string]any
+	if l := s.Subs.RSSLast(); l != nil {
+		for i, e := range l.Errors {
+			subJobs = append(subJobs, map[string]any{"id": fmt.Sprintf("rss-%d", i), "title": "RSS 检查", "detail": e})
+		}
+	}
+	if a := s.Subs.AutoLast(); a != nil && a.Error != "" && s.Cfg.AutoSubscribe != "" {
+		subJobs = append(subJobs, map[string]any{"id": "auto", "title": "自动订阅", "detail": a.Error})
+	}
+	add("subscribe_jobs", "订阅后台出错", subJobs, "warn", "看订阅页的状态和服务端日志（mod=subscribe）；Prowlarr 索引器出错在 Prowlarr 里处理")
 	if s.Emby.Configured() {
 		var miss []map[string]any
 		for start := 0; start < 40000; start += 2000 {

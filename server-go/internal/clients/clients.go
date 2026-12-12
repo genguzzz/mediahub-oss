@@ -336,6 +336,9 @@ func NewCloud115(cookie, proxyURL string) *Cloud115 {
 
 func (c *Cloud115) Configured() bool { return c.Cookie != "" }
 
+// SetHTTPClient replaces the HTTP client (tests route the 115 hosts to a local fake).
+func (c *Cloud115) SetHTTPClient(h *http.Client) { c.client = h }
+
 // 90 s hard deadline per call: through a SOCKS tunnel a TLS handshake can hang with no timeout in effect.
 func (c *Cloud115) req(ctx context.Context, u string, form url.Values) (map[string]any, error) {
 	if !c.Configured() {

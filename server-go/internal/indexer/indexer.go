@@ -825,3 +825,50 @@ func SortedKeys(m map[string]int) []string {
 
 // keep policy imported for callers that use indexer + policy together
 var _ = policy.Norm
+
+// ---------- latest releases (the RSS check of subscriptions) ----------
+
+// Latest reads the newest releases of every usable Prowlarr indexer (a search without a query is the indexer's
+// RSS feed) and, with anime, AnimeTosho's newest page (it mirrors Nyaa). Each source fails on its own: the rows
+// that came back and one error line per failed source.
+func Latest(ctx context.Context, p *Prowlarr, anime bool) ([]Row, []string) {
+	var (
+		mu   sync.Mutex
+		rows []Row
+		errs []string
+		wg   sync.WaitGroup
+	)
+	add := func(rs []Row, err error, name string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			errs = append(errs, name+"："+err.Error())
+			return
+		}
+		rows = append(rows, rs...)
+	}
+	if p != nil && p.Configured() {
+		ids, names, _ := p.Usable(ctx, nil)
+		sem := make(chan struct{}, 4)
+		for _, id := range ids {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				rs, _, err := p.Search(ctx, "", id, 0, 45*time.Second)
+				add(rs, err, "Prowlarr "+names[id])
+			}(id)
+		}
+	}
+	if anime {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rs, err := AnimeTosho(ctx, "", "", 1)
+			add(rs, err, "AnimeTosho")
+		}()
+	}
+	wg.Wait()
+	return rows, errs
+}

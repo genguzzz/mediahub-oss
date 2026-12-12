@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { DropdownMenuRoot, DropdownMenuTrigger, DropdownMenuPortal, DropdownMenuContent, DropdownMenuItem } from 'reka-ui'
-import { MoreVertical, Search, Magnet, Trash2, ListOrdered, ExternalLink, ArrowDownWideNarrow, BookmarkX, Sparkles } from 'lucide-vue-next'
+import { MoreVertical, Search, Magnet, Trash2, ListOrdered, ExternalLink, ArrowDownWideNarrow, BookmarkX, Sparkles, Rss, Wand2 } from 'lucide-vue-next'
 import Img from '../components/ui/Img.vue'
 import Tabs from '../components/ui/Tabs.vue'
 import Select from '../components/ui/Select.vue'
@@ -10,7 +10,7 @@ import SearchInput from '../components/ui/SearchInput.vue'
 import Empty from '../components/ui/Empty.vue'
 import ErrorBox from '../components/ui/ErrorBox.vue'
 import Modal from '../components/ui/Modal.vue'
-import { api, post, errText, type SubDetail, type Subscription } from '../api'
+import { api, post, errText, type SubDetail, type SubJobs, type Subscription } from '../api'
 import { useLoad } from '../composables/load'
 import { mediaUrl } from '../native'
 import { attempt, confirm, loadSubs, toast } from '../store'
@@ -32,6 +32,28 @@ const shown = computed(() => {
   if (sort.value === 'lack') l = l.slice().sort((a, b) => (b.lack ?? 0) - (a.lack ?? 0))
   return l
 })
+// background jobs: RSS check and the auto-subscribe helper
+const jobs = useLoad(() => api<SubJobs>('/v1/subscriptions/status'))
+const rssLine = computed(() => {
+  const r = jobs.data.value?.rss
+  if (!r) return ''
+  if (!r.everyMin) return 'RSS 检查已关闭（RSS_EVERY_MIN=0）'
+  if (!r.last) return `RSS 每 ${r.everyMin} 分钟检查一次，还没检查过`
+  return `RSS 每 ${r.everyMin} 分钟检查 · 上次 ${ago(r.last.at)}：新发布 ${r.last.new} 条，命中订阅 ${r.last.matched.length} 个${r.last.errors.length ? `，${r.last.errors.length} 个来源出错` : ''}`
+})
+const autoLine = computed(() => {
+  const a = jobs.data.value?.auto
+  if (!a) return ''
+  if (!a.enabled) return '自动订阅新番未开启（AUTO_SUBSCRIBE=bangumi）'
+  if (!a.last) return '自动订阅新番：每天一次，还没运行过'
+  if (a.last.error) return `自动订阅新番 ${ago(a.last.at)}：${a.last.error}`
+  return `自动订阅新番 ${ago(a.last.at)}：本季 ${a.last.seen} 部，新增 ${a.last.added.length}，已订阅 ${a.last.existing}，跳过 ${a.last.skipped.length}`
+})
+async function runJob(which: 'rss' | 'auto') {
+  const r = await attempt(which === 'rss' ? '未能检查 RSS' : '未能运行自动订阅', () => post(`/v1/subscriptions/${which}/run`, {}))
+  if (r) toast(r.message || (r.ok ? '已开始' : '未能开始'), !r.ok)
+  setTimeout(() => { jobs.reload(); list.reload() }, 5000)
+}
 const status = (code: string) => ({ R: '订阅中', C: '已完成' }[code] || code)
 const got = (s: Subscription) => (s.total ? Math.max(0, s.total - (s.lack ?? 0)) : 0)
 const stateTone = (st: string) => (/完成/.test(st) ? 'good' : /暂停|待定/.test(st) ? 'warn' : /未开始/.test(st) ? '' : 'blue')
@@ -88,6 +110,14 @@ const dTm = computed(() => detail.value?.tmdb)
     </div>
     <Tabs v-model="kind" :items="[{ value: 'all', label: '全部', count: items.length }, { value: 'tv', label: '剧集', count: items.filter(s => s.type === 'tv').length }, { value: 'movie', label: '电影', count: items.filter(s => s.type === 'movie').length }]" />
 
+    <div v-if="jobs.data.value" class="jobs xs">
+      <div class="row wrap"><Rss :size="13" /><span class="grow muted">{{ rssLine }}</span><button v-if="jobs.data.value.rss.everyMin" class="btn sm" @click="runJob('rss')">检查 RSS</button></div>
+      <div class="row wrap"><Wand2 :size="13" /><span class="grow muted">{{ autoLine }}</span><button v-if="jobs.data.value.auto.enabled" class="btn sm" @click="runJob('auto')">运行自动订阅</button></div>
+      <details v-if="jobs.data.value.auto.last?.skipped?.length"><summary class="muted">跳过的新番</summary>
+        <div v-for="x in jobs.data.value.auto.last.skipped" :key="x.name" class="muted">{{ x.name }}：{{ x.why }}</div>
+      </details>
+      <div v-for="e in jobs.data.value.rss.last?.errors || []" :key="e" class="warn-t">{{ e }}</div>
+    </div>
     <ErrorBox v-if="list.error.value" :text="list.error.value" @retry="list.reload" />
     <div v-else-if="!list.data.value" class="sgrid"><div v-for="i in 6" :key="i" class="skel" style="height: 168px; border-radius: var(--radius-lg)"></div></div>
     <Empty v-else-if="!shown.length" :icon="BookmarkX" :text="items.length ? '没有符合的订阅' : '还没有订阅'" hint="在推荐或作品页点「订阅」，新的一集播出后会自动搜索并入库。">
@@ -121,6 +151,8 @@ const dTm = computed(() => detail.value?.tmdb)
             <div class="row wrap" style="gap: 4px">
               <span class="tag" :class="stateTone(status(s.state))">{{ status(s.state) }}</span>
               <span v-if="s.lack" class="tag warn">缺 {{ s.lack }} 集</span>
+              <span v-if="s.by === '自动订阅助手'" class="tag">自动订阅</span>
+              <span v-if="s.start && s.start > 1" class="tag">从第 {{ s.start }} 集</span>
             </div>
             <div v-if="s.type === 'tv' && s.lack != null" class="pg">
               <div class="row xs"><span class="grow sub2">{{ s.total ? `已入库 ${got(s)} · 共 ${s.total} 集` : '集数未知' }}</span><span v-if="s.total" class="tnum">{{ Math.round((got(s) / s.total) * 100) }}%</span></div>
@@ -177,6 +209,8 @@ const dTm = computed(() => detail.value?.tmdb)
 </template>
 
 <style scoped>
+.jobs { display: grid; gap: 6px; margin: 2px 0 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg-1); }
+.jobs summary { cursor: pointer; }
 .sgrid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); }
 .sc { position: relative; overflow: hidden; border-radius: var(--radius-lg); border: 1px solid var(--line); background: var(--bg-1); cursor: pointer; transition: border-color .12s, transform .15s; color: var(--media-ink); }
 @media (hover: hover) { .sc:hover { border-color: var(--line-2); transform: translateY(-2px); } }

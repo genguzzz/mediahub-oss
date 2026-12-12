@@ -151,3 +151,29 @@ func TestRoutes(t *testing.T) {
 		t.Error("libOL")
 	}
 }
+
+// System status needs nothing but the services themselves (no MoviePilot row); a service that is not configured
+// names the env keys to set; a configured one is asked directly.
+func TestSystemStatusRows(t *testing.T) {
+	_, mux := testServer(t)
+	code, m := call(t, mux, "GET", "/v1/system/status", "")
+	if code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	want := map[string]string{"Emby": "EMBY_API_KEY", "OpenList": "OPENLIST_PASS", "115": "COOKIE_115", "qBittorrent": "QB_URL",
+		"Prowlarr": "PROWLARR_API_KEY", "TMDb": "TMDB_API_KEY", "FlareSolverr": "FLARESOLVERR_URL"}
+	deps := m["deps"].([]any)
+	if len(deps) != len(want) {
+		t.Fatalf("rows %v", deps)
+	}
+	for _, d := range deps {
+		row := d.(map[string]any)
+		name := row["name"].(string)
+		if strings.Contains(strings.ToLower(name), "moviepilot") {
+			t.Fatalf("MoviePilot row: %v", row)
+		}
+		if key, ok := want[name]; !ok || !strings.HasPrefix(row["error"].(string), "未配置：设置 ") || !strings.Contains(row["error"].(string), key) {
+			t.Errorf("%s: %v", name, row)
+		}
+	}
+}

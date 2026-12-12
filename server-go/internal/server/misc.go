@@ -60,8 +60,8 @@ func (s *S) registerMisc(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /admin/emby/events", j(func(w http.ResponseWriter, r *http.Request) (any, error) { return s.Emby.StatusCopy(), nil }))
 	mux.HandleFunc("GET /admin/egress", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
-		fl := "default"
-		if os.Getenv("FLARESOLVERR_URL") != "" {
+		fl := "unset"
+		if s.Cfg.FlareSolverrURL != "" {
 			fl = "set"
 		}
 		return map[string]any{"sources": egress.Summary(), "flaresolverr": fl}, nil
@@ -164,28 +164,29 @@ func (s *S) systemStatus(w http.ResponseWriter, r *http.Request) (any, error) {
 	type check struct {
 		name       string
 		configured bool
+		keys       string // the env keys that configure it (shown when it is not configured)
 		run        func(ctx context.Context) error
 	}
 	cfg := s.Cfg
 	checks := []check{
-		{"Emby", s.Emby.Configured(), func(ctx context.Context) error {
+		{"Emby", s.Emby.Configured(), "EMBY_URL + EMBY_API_KEY", func(ctx context.Context) error {
 			return httpx.GetJSON(ctx, strings.TrimRight(cfg.EmbyURL, "/")+"/emby/System/Info/Public", nil, 5*time.Second, nil)
 		}},
-		{"OpenList", s.OL.Configured(), func(ctx context.Context) error { _, err := s.OL.List(ctx, "/", false); return err }},
-		{"115", s.C115.Configured(), func(ctx context.Context) error { _, err := s.C115.Space(ctx); return err }},
-		{"qBittorrent", s.QB.Configured(), func(ctx context.Context) error {
+		{"OpenList", s.OL.Configured(), "OPENLIST_URL + OPENLIST_PASS", func(ctx context.Context) error { _, err := s.OL.List(ctx, "/", false); return err }},
+		{"115", s.C115.Configured(), "COOKIE_115", func(ctx context.Context) error { _, err := s.C115.Space(ctx); return err }},
+		{"qBittorrent", s.QB.Configured(), "QB_URL（+ QB_USER / QB_PASS）", func(ctx context.Context) error {
 			var v map[string]any
 			return s.QB.Get(ctx, "/api/v2/transfer/info", url.Values{}, &v)
 		}},
-		{"Prowlarr", s.Prow.Configured(), func(ctx context.Context) error {
+		{"Prowlarr", s.Prow.Configured(), "PROWLARR_URL + PROWLARR_API_KEY", func(ctx context.Context) error {
 			_, err := s.Prow.Call(ctx, "GET", "/api/v1/system/status", nil, 5*time.Second, nil)
 			return err
 		}},
-		{"TMDb", s.TMDb.Configured(), func(ctx context.Context) error {
+		{"TMDb", s.TMDb.Configured(), "TMDB_API_KEY", func(ctx context.Context) error {
 			var v map[string]any
 			return s.TMDb.Get(ctx, "/configuration", nil, &v)
 		}},
-		{"FlareSolverr", cfg.FlareSolverrURL != "", func(ctx context.Context) error {
+		{"FlareSolverr", cfg.FlareSolverrURL != "", "FLARESOLVERR_URL", func(ctx context.Context) error {
 			base := strings.TrimSuffix(strings.TrimRight(cfg.FlareSolverrURL, "/"), "/v1")
 			var v map[string]any
 			return httpx.GetJSON(ctx, base+"/", nil, 5*time.Second, &v)
@@ -195,7 +196,7 @@ func (s *S) systemStatus(w http.ResponseWriter, r *http.Request) (any, error) {
 	var wg sync.WaitGroup
 	for k, c := range checks {
 		if !c.configured {
-			deps[k] = depStatus{Name: c.name, Error: "未配置"}
+			deps[k] = depStatus{Name: c.name, Error: "未配置：设置 " + c.keys}
 			continue
 		}
 		wg.Add(1)

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/genguzzz/mediahub-oss/server-go/internal/indexer"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/pipeline"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/search"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/store"
@@ -29,7 +30,15 @@ type Deps struct {
 	Search *search.Engine
 	Pipe   *pipeline.Pipeline
 	Have   func(ctx context.Context, m *tmdb.Media, season int) map[int]bool
-	Every  int
+	Every  int // minutes between full searches of every running subscription (0 = off)
+
+	// Feed: the newest releases of every source (Prowlarr indexers' RSS, AnimeTosho), for the RSS check.
+	Feed     func(ctx context.Context) ([]indexer.Row, []string)
+	RSSEvery int // minutes between RSS checks (0 = off)
+
+	// Resolve: a title (+ year, kind) → the TMDb work (the server's resolver; the auto-subscribe helper uses it).
+	Resolve func(ctx context.Context, title, year, kind string) (*tmdb.Media, error)
+	Auto    AutoConfig
 }
 
 // Sub is one subscription.
@@ -79,6 +88,8 @@ type Manager struct {
 	mu   sync.Mutex
 	busy sync.Map // sub id → running search
 	kick chan struct{}
+	rss  rssState
+	auto sync.Mutex // one auto-subscribe run at a time
 	// PosterURL turns a TMDb poster path into what the app shows (set by the server).
 	PosterURL func(p *string) *string
 }
@@ -109,8 +120,12 @@ func (m *Manager) Get(id int) *Sub {
 
 func (m *Manager) put(s *Sub) { _ = m.d.St.Put(coll, strconv.Itoa(s.ID), s) }
 
-// Create a subscription; the same work (+ season, start) returns the existing one.
+// Create a subscription; the same work (+ season, start) returns the existing one. Its first search starts at once.
 func (m *Manager) Create(ctx context.Context, tmdbid int, kind, title, year string, season *int, start int) (map[string]any, error) {
+	return m.create(ctx, tmdbid, kind, title, year, season, start, "app", true)
+}
+
+func (m *Manager) create(ctx context.Context, tmdbid int, kind, title, year string, season *int, start int, by string, searchNow bool) (map[string]any, error) {
 	if kind == "tv" && season == nil {
 		one := 1
 		season = &one
@@ -137,7 +152,7 @@ func (m *Manager) Create(ctx context.Context, tmdbid int, kind, title, year stri
 	_ = m.d.St.Put("settings", "sub_seq", next)
 	m.mu.Unlock()
 	s := &Sub{ID: next, TmdbID: tmdbid, Type: kind, Title: title, Year: year, Season: season, Start: start, State: "R",
-		Created: time.Now().Unix(), By: "app", Note: []int{}}
+		Created: time.Now().Unix(), By: by, Note: []int{}}
 	if s.Title == "" {
 		s.Title = md.Title
 	}
@@ -149,7 +164,10 @@ func (m *Manager) Create(ctx context.Context, tmdbid int, kind, title, year stri
 		s.Total = md.SeasonEpisodes()[*season]
 	}
 	m.put(s)
-	slog.Info("subscription added", "mod", "subscribe", "id", s.ID, "tmdbid", tmdbid, "season", season)
+	slog.Info("subscription added", "mod", "subscribe", "id", s.ID, "tmdbid", tmdbid, "season", deref(season), "start", start, "by", by)
+	if !searchNow {
+		return map[string]any{"ok": true, "message": "已订阅", "id": s.ID}, nil
+	}
 	go func() {
 		if n, err := m.SearchNow(context.Background(), s.ID); err != nil {
 			slog.Warn("subscription search failed", "mod", "subscribe", "id", s.ID, "err", err)
@@ -175,7 +193,9 @@ func (m *Manager) Delete(id int) map[string]any {
 	if m.Get(id) == nil {
 		return map[string]any{"ok": false, "message": "订阅不存在"}
 	}
+	s := m.Get(id)
 	_ = m.d.St.Delete(coll, strconv.Itoa(id))
+	m.remember(s, "删除")
 	return map[string]any{"ok": true, "message": "已取消订阅"}
 }
 
@@ -269,6 +289,7 @@ func (m *Manager) SearchNow(ctx context.Context, id int) (int, error) {
 		_, have2, want2 := m.wanted(ctx, cur, md)
 		n := len(want2)
 		cur.Lack = &n
+		was := cur.State
 		if cur.Type == "movie" && len(have2) > 0 {
 			cur.State = "C"
 		}
@@ -276,6 +297,10 @@ func (m *Manager) SearchNow(ctx context.Context, id int) (int, error) {
 			cur.State = "C"
 		}
 		m.saveExisting(cur)
+		if cur.State == "C" && was != "C" {
+			m.remember(cur, "完成")
+			slog.Info("subscription complete", "mod", "subscribe", "id", cur.ID, "title", cur.Title)
+		}
 	}()
 	if len(want) == 0 {
 		return 0, nil
@@ -299,6 +324,11 @@ func (m *Manager) SearchNow(ctx context.Context, id int) (int, error) {
 		var eps []int
 		if s.Type == "tv" {
 			for _, e := range it.Episodes {
+				// a subscription starting mid-season (a later cour TMDb merged into one season): releases number
+				// the cour from 1, so an episode below the start is cour-relative (ep_offset shifts the strm too)
+				if s.Start > 1 && e < s.Start {
+					e += s.Start - 1
+				}
 				if need[e] {
 					eps = append(eps, e)
 				}
@@ -316,6 +346,9 @@ func (m *Manager) SearchNow(ctx context.Context, id int) (int, error) {
 			pick["why"] = it.Why
 		}
 		extra := pipeline.Meta{"sub_id": s.ID, "episodes": toAny(eps), "pick": pick}
+		if s.Type == "tv" && s.Start > 1 {
+			extra["ep_offset"] = s.Start - 1
+		}
 		if m.Get(id) == nil {
 			return n, nil
 		}
@@ -503,4 +536,11 @@ func (m *Manager) ForWork(tmdbid int, kind string) []map[string]any {
 		}
 	}
 	return out
+}
+
+func deref(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
 }

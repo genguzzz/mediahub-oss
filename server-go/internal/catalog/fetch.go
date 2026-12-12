@@ -32,7 +32,9 @@ import (
 
 const UA = egress.UA
 
-var flareURL = "http://127.0.0.1:8191/v1"
+// flareURL is FLARESOLVERR_URL; empty = not configured (no default host: the server may run with host networking,
+// where a compose service name does not resolve).
+var flareURL = ""
 
 // MinInterval per page: plain sites and (costlier, challenged when frequent) pages behind Cloudflare.
 var MinInterval = struct{ Plain, Cloudflare time.Duration }{60 * time.Second, 3 * time.Minute}
@@ -187,6 +189,9 @@ type flareAnswer struct {
 }
 
 func flareCall(body map[string]any, timeout time.Duration) (*flareAnswer, error) {
+	if flareURL == "" {
+		return nil, errors.New("没有配置 FlareSolverr（设置 FLARESOLVERR_URL）")
+	}
 	b, _ := json.Marshal(body)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
