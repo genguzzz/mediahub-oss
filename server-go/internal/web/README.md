@@ -35,7 +35,8 @@ npm run build    # vue-tsc type check, then dist/ — commit dist/ with the sour
 | `GET/POST /v1/embyadmin/users/{id}/libraries {all, folders}` | 〃 | Reads the whole `/Users/{id}` Policy, sets EnableAllFolders and EnabledFolders (using the id form the policy already uses) and posts the whole policy back |
 | `GET /v1/embyadmin/tasks`, `POST …/tasks/{id}/run`, `POST …/tasks/{id}/stop` | 〃 | `/ScheduledTasks?IsHidden=false`; run and stop through `/ScheduledTasks/Running/{id}` |
 | `GET /v1/embyadmin/activity?start&limit` | 〃 | `/System/ActivityLog/Entries` |
-| `GET /v1/embyadmin/play/{id}` | 〃 | PlaybackInfo (as the app's Emby user when signed in) and the resume position |
+| `GET /v1/embyadmin/play/{id}` | 〃 | the item and the resume position, answered at once |
+| `GET /v1/embyadmin/play/{id}/sources` | 〃 | PlaybackInfo (as the app's Emby user when signed in). The first call on a strm Emby has never analyzed takes about 5 s while Emby probes the file, so the player does not wait for it |
 | `POST /v1/embyadmin/playing {event, itemId, mediaSourceId, positionTicks, paused, playSession}` | 〃 | Start, progress and stop through `/Users/{uid}/PlayingItems/{id}`. Skipped (`skipped:true`) when the server has no Emby user session |
 
 Ids are checked against `^\w+$`. Errors use `httpx.Errf` with Chinese messages.
@@ -86,7 +87,7 @@ How it plays, and why (measured against a 115 strm library):
 | 人物 | `#/person/{id}` | `/v1/tmdb/person/{id}` |
 | 仪表盘 | `#/dashboard` | `/v1/emby/played?kind=resume`, `/v1/emby/latest`, `/v1/stats`, `/v1/overview` + `/v1/pipeline`, `/v1/embyadmin/sessions`, `/v1/health` (each card loads and fails on its own; tasks and sessions refresh every 30 s) |
 | 媒体库 | `#/library[/{viewId}]?sort&q&start`, `#/item/{id}` | `/v1/emby/views` (`adult` views hidden unless enabled), `/v1/emby/items` (paged 48), `/v1/emby/item/{id}`. The buttons 刷新元数据 / 识别 use `/v1/embyadmin/items/...`. 删除 calls `/v1/emby/item/{id}/delete` as a dry run, shows the plan, asks for confirmation, then deletes |
-| 播放 | `#/play/{id}` | `/v1/embyadmin/play/{id}` (item and PlaybackInfo fetched in parallel), then `/emby/Videos/{id}/stream?static=true&MediaSourceId=` or `/emby/Videos/{id}/master.m3u8` (see Player above). Subtitles `/emby/Videos/{id}/{msid}/Subtitles/{i}/Stream.{vtt,ass}`, fonts `/emby/Videos/{id}/{msid}/Attachments/{i}/Stream`, progress `/v1/embyadmin/playing`, next episode through `/v1/emby/item/{seriesId}` |
+| 播放 | `#/play/{id}` | `/v1/embyadmin/play/{id}` and `/stream/{id}/link` start direct play straight away; `/play/{id}/sources` arrives in parallel and only switches route (or fills audio and subtitle lists) when the streams need it; otherwise `/emby/Videos/{id}/stream?static=true&MediaSourceId=` or `/emby/Videos/{id}/master.m3u8` (see Player above). Subtitles `/emby/Videos/{id}/{msid}/Subtitles/{i}/Stream.{vtt,ass}`, fonts `/emby/Videos/{id}/{msid}/Attachments/{i}/Stream`, progress `/v1/embyadmin/playing`, next episode through `/v1/emby/item/{seriesId}` |
 | 探索 | `#/explore?type&genre&network&sort` | `/v1/tmdb/discover` (infinite scroll) |
 | 推荐 | `#/discover`, `#/discover/{id}` | `/v1/discover`, `/v1/discover/{id}?page=`. Douban items without a TMDb id resolve through `/v1/media/resolve` |
 | 作品页 | `#/media/{type}/{id}` | `/v1/media/{type}/{id}`, `/…/related`. 订阅 → `POST /v1/subscriptions`. 自动入库 → `POST /v1/ingest/auto`, polled through `/v1/ingest/auto/{job}` |

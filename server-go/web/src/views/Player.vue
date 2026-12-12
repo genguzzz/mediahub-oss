@@ -82,6 +82,12 @@ let cjk: { name: string; data: Uint8Array } | null | undefined
 let undoSeek: (() => void) | null = null
 let hlsSession = ''
 let started = false
+// Startup checkpoints (ms since the page opened), logged once at the first frame: where the wait goes.
+const t0 = performance.now()
+const marks: Record<string, number> = {}
+const mark = (k: string) => { if (!(k in marks)) marks[k] = Math.round(performance.now() - t0) }
+// The default file's 115 link, asked for together with the item (it doesn't depend on it).
+let firstLink: Promise<{ url: string }> | null = null
 let alive = true
 let reportTimer = 0
 let idleTimer = 0
@@ -170,11 +176,13 @@ async function load(at: number) {
   plan.value = r
   if (r.kind === 'direct') {
     // Resolve the 115 link once and play from the CDN itself, so seeks don't go back through the gateway.
-    const link = await api<{ url: string }>(`/v1/embyadmin/stream/${encodeURIComponent(it.value.id)}/link?source=${encodeURIComponent(s.Id)}`, { timeoutMs: 30000 })
-      .catch(e => { fatal.value = `未能获取播放地址：${errText(e)}`; return null })
+    const ask = srcIdx.value === 0 && firstLink ? firstLink : api<{ url: string }>(`/v1/embyadmin/stream/${encodeURIComponent(it.value.id)}/link?source=${encodeURIComponent(s.Id)}`, { timeoutMs: 30000 })
+    firstLink = null
+    const link = await ask.catch(e => { fatal.value = `未能获取播放地址：${errText(e)}`; return null })
+    mark('link')
     if (!alive || !link) return
-    v.src = link.url || mediaUrl(`/emby/Videos/${it.value.id}/stream?static=true&MediaSourceId=${encodeURIComponent(s.Id)}`)
-    if (at > 0) v.addEventListener('loadedmetadata', () => rawSeek(v, at), { once: true })
+    // #t= makes the element start there: no first read at 0 followed by a seek.
+    v.src = (link.url || mediaUrl(`/emby/Videos/${it.value.id}/stream?static=true&MediaSourceId=${encodeURIComponent(s.Id)}`)) + (at > 0 ? `#t=${at.toFixed(2)}` : '')
   } else {
     hlsSession = `web${Date.now()}`
     const path = mediaUrl(hlsPath(it.value.id, s, r, hlsSession, DEVICE_ID))
@@ -400,6 +408,7 @@ function onPlaying() {
   waiting.value = false
   playing.value = true
   if (!started) {
+    if (!('frame' in marks)) { mark('frame'); console.info('play startup', JSON.stringify(marks)) }
     started = true
     report('start')
     reportTimer = window.setInterval(() => { if (!video.value?.paused) report('progress') }, 10000)
@@ -436,11 +445,24 @@ onMounted(async () => {
   el.volume = Math.min(1, Math.max(0, volume.value))
   undoSeek = coalesceSeeks(el)
   poke()
-  try { info.value = await api(`/v1/embyadmin/play/${encodeURIComponent(props.id)}`, { timeoutMs: 45000 }) } catch (e) { err.value = errText(e); return }
+  firstLink = api<{ url: string }>(`/v1/embyadmin/stream/${encodeURIComponent(props.id)}/link`, { timeoutMs: 30000 })
+  firstLink.catch(() => {}) // reported when load() awaits it
+  // Streams come from Emby's analysis of the file, which takes seconds the first time an episode is opened;
+  // direct play starts without them and only switches route if they show the browser can't play the file.
+  const streamsP = api<{ sources: Source[]; playSession: string }>(`/v1/embyadmin/play/${encodeURIComponent(props.id)}/sources`, { timeoutMs: 60000 })
+  streamsP.catch(() => {}) // handled below once the item is in
+  try { info.value = { ...(await api(`/v1/embyadmin/play/${encodeURIComponent(props.id)}`, { timeoutMs: 30000 })), sources: [] } } catch (e) { err.value = errText(e); return }
+  mark('info')
   if (!alive) return
-  if (!sources.value.length) { err.value = 'Emby 没有返回可播放的文件'; return }
-  await nextTick()
-  pickDefaultSub()
+  streamsP.then(async r => {
+    mark('streams')
+    if (!alive) return
+    info.value = { ...info.value, sources: r.sources || [], playSession: r.playSession }
+    if (!sources.value.length) { subNote.value = 'Emby 没有返回文件信息，音轨和字幕不能切换'; return }
+    await nextTick()
+    pickDefaultSub()
+    if (plan.value.kind === 'direct' && pickRoute(src.value, audioIdx.value ?? undefined).kind !== 'direct') reload()
+  }).catch(e => { console.warn('streams:', errText(e)); subNote.value = `未能读取音轨和字幕：${errText(e)}` })
   const resume = (info.value.position || 0) / 1e7
   if (resume > 30) {
     resumed.value = resume
@@ -474,7 +496,7 @@ const back = () => (history.length > 1 ? router.back() : router.push('/library')
   <div ref="root" class="player" :class="{ idle: !shown }" @mousemove="poke">
     <video
       ref="video" playsinline preload="auto" :style="{ objectFit: fit }"
-      @timeupdate="onTime" @durationchange="video!.duration > 0 && (dur = video!.duration)" @playing="onPlaying" @pause="onPause" @ended="onEnded"
+      @timeupdate="onTime" @loadedmetadata="mark('meta')" @durationchange="video!.duration > 0 && (dur = video!.duration)" @playing="onPlaying" @pause="onPause" @ended="onEnded"
       @waiting="waiting = true; markData()" @progress="markData" @canplay="waiting = false" @seeking="waiting = true" @seeked="waiting = false"
       @volumechange="onVolume" @error="onError"
     >

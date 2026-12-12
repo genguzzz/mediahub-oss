@@ -449,32 +449,45 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 	})
 
 	// Player: PlaybackInfo (as the app's Emby user when signed in) + resume position.
+	// The item (title, resume position) answers in milliseconds; the streams (PlaybackInfo) make Emby probe a
+	// .strm it hasn't read yet, which reads the file from 115 and takes seconds the first time. The player
+	// starts direct play from the first and only waits for the second when the file needs another route.
 	h("GET /v1/embyadmin/play/{id}", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		id, err := pathID(r, "id")
 		if err != nil {
 			return nil, err
 		}
 		uid := em.UserID()
-		// The item (title, resume position) and PlaybackInfo are independent: ask for both at once. The item query
-		// must not ask for MediaSources: for a .strm Emby then probes the remote file (~300 ms), and PlaybackInfo
-		// already does that once.
 		var it emby.Item
-		itemErr := make(chan error, 1)
-		go func() {
-			if uid != "" {
-				itemErr <- em.Get(r.Context(), "/Users/"+uid+"/Items/"+id, url.Values{"Fields": {"ProductionYear"}}, &it)
-				return
-			}
-			res, err := em.Items(r.Context(), url.Values{"Ids": {id}, "Fields": {"ProductionYear"}})
-			if err == nil && len(res.Items) == 0 {
+		if uid != "" {
+			err = em.Get(r.Context(), "/Users/"+uid+"/Items/"+id, url.Values{"Fields": {"ProductionYear"}}, &it)
+		} else {
+			var res *emby.Items
+			if res, err = em.Items(r.Context(), url.Values{"Ids": {id}, "Fields": {"ProductionYear"}}); err == nil && len(res.Items) == 0 {
 				err = httpx.Errf(404, "Emby 里没有这个条目")
 			} else if err == nil {
 				it = res.Items[0]
 			}
-			itemErr <- err
-		}()
+		}
+		if err != nil {
+			return nil, upstream("读取条目", err)
+		}
+		var pos float64
+		if v, ok := it.UserData["PlaybackPositionTicks"].(float64); ok {
+			pos = v
+		}
+		return map[string]any{"item": map[string]any{"id": it.ID, "name": it.Name, "type": it.Type, "series": it.SeriesName, "seriesId": it.SeriesID,
+			"season": it.ParentIndexNumber, "episode": it.IndexNumber, "runtime": it.RunTimeTicks, "year": it.ProductionYear},
+			"position": int64(pos), "report": uid != ""}, nil
+	})
+
+	h("GET /v1/embyadmin/play/{id}/sources", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		id, err := pathID(r, "id")
+		if err != nil {
+			return nil, err
+		}
 		q := url.Values{}
-		if uid != "" {
+		if uid := em.UserID(); uid != "" {
 			q.Set("UserId", uid)
 		}
 		var pi struct {
@@ -482,16 +495,8 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 			PlaySessionID string `json:"PlaySessionId"`
 			ErrorCode     string
 		}
-		piErr := em.Send(r.Context(), "POST", "/Items/"+id+"/PlaybackInfo", q, map[string]any{}, &pi)
-		if err := <-itemErr; err != nil {
-			var he *httpx.Error
-			if errors.As(err, &he) {
-				return nil, err
-			}
-			return nil, upstream("读取条目", err)
-		}
-		if piErr != nil {
-			return nil, upstream("读取播放信息", piErr)
+		if err := em.Send(r.Context(), "POST", "/Items/"+id+"/PlaybackInfo", q, map[string]any{}, &pi); err != nil {
+			return nil, upstream("读取播放信息", err)
 		}
 		if pi.ErrorCode != "" {
 			return nil, httpx.Errf(502, "Emby 不允许播放：%s", pi.ErrorCode)
@@ -504,14 +509,9 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 			}
 			sources = append(sources, src)
 		}
-		var pos float64
-		if v, ok := it.UserData["PlaybackPositionTicks"].(float64); ok {
-			pos = v
-		}
-		return map[string]any{"item": map[string]any{"id": it.ID, "name": it.Name, "type": it.Type, "series": it.SeriesName, "seriesId": it.SeriesID,
-			"season": it.ParentIndexNumber, "episode": it.IndexNumber, "runtime": it.RunTimeTicks, "year": it.ProductionYear},
-			"position": int64(pos), "sources": sources, "playSession": pi.PlaySessionID, "report": uid != ""}, nil
+		return map[string]any{"sources": sources, "playSession": pi.PlaySessionID}, nil
 	})
+
 
 	// The CDN link for direct play, resolved here so the browser points <video> at the CDN itself: then every
 	// Range request goes through the page's 115 guard (web/public/web/sw.js), the first one included. The
@@ -549,18 +549,30 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 			slog.Info("slow stream link", "mod", "web", "item", id, "ms", ms)
 		}
 		loc := res.Header.Get("Location")
-		// A strm holding an OpenList address is redirected as written (the docker-internal OPENLIST_PUBLIC
-		// base), which the browser can't reach: ask OpenList ourselves for the 115 link it would redirect to.
-		if res.StatusCode >= 300 && res.StatusCode < 400 && cfg.OpenListPublic != cfg.OpenListURL && strings.HasPrefix(loc, cfg.OpenListPublic+"/") {
-			req, _ := http.NewRequestWithContext(r.Context(), "GET", cfg.OpenListURL+strings.TrimPrefix(loc, cfg.OpenListPublic), nil)
+		// The gateway may hand back an address the browser can't use as is: the docker-internal OpenList
+		// base a strm holds (asked through OPENLIST_URL instead), or its own /d/ path that redirects on to
+		// 115. Follow those hops here (without the key) so the page gets the 115 link, or the real error.
+		for hop := 0; hop < 3 && res.StatusCode >= 300 && res.StatusCode < 400; hop++ {
+			next := ""
+			switch {
+			case cfg.OpenListPublic != cfg.OpenListURL && strings.HasPrefix(loc, cfg.OpenListPublic+"/"):
+				next = cfg.OpenListURL + strings.TrimPrefix(loc, cfg.OpenListPublic)
+			case strings.HasPrefix(loc, cfg.EmbyPlayURL+"/") && !strings.Contains(loc, "/emby/") && (cfg.EmbyAPIKey == "" || !strings.Contains(loc, cfg.EmbyAPIKey)):
+				next = loc
+			}
+			if next == "" {
+				break
+			}
+			req, _ := http.NewRequestWithContext(r.Context(), "GET", next, nil)
 			req.Header.Set("User-Agent", r.UserAgent())
+			req.Header.Set("Range", "bytes=0-0")
 			if res, err = noFollow.Do(req); err != nil {
-				return nil, upstream("从 OpenList 读取播放地址", err)
+				return nil, upstream("读取播放地址", err)
 			}
 			res.Body.Close()
 			if res.StatusCode >= 400 {
-				slog.Warn("openlist link failed", "mod", "web", "item", id, "status", res.StatusCode)
-				return nil, httpx.Errf(502, "OpenList 读取不到这个文件（%d）：115 里的文件可能已被移动或删除，可以在媒体库里重新入库", res.StatusCode)
+				slog.Warn("stream link hop failed", "mod", "web", "item", id, "hop", hop+1, "status", res.StatusCode)
+				return nil, httpx.Errf(502, "读取不到这个文件（OpenList 返回 %d）：115 里的文件可能已被移动或删除，可以在媒体库里重新入库", res.StatusCode)
 			}
 			loc = res.Header.Get("Location")
 		}
