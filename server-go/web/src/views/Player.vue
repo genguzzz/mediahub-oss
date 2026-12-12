@@ -9,6 +9,7 @@ import type HlsType from 'hls.js'
 import type JASSUBType from 'jassub'
 import { api, post, getToken, errText } from '../api'
 import { apiUrl, mediaUrl } from '../native'
+import { takeLink } from '../player/warm'
 import { size } from '../fmt'
 import { coalesceSeeks, realTime, rawSeek } from '../player/seek'
 import { route as pickRoute, hlsPath, streams, defaultAudio, streamLabel, TEXT_SUBS, type Route, type Source, type Stream } from '../player/plan'
@@ -39,6 +40,9 @@ const fatal = ref('')
 // Resume like Netflix: play from the saved position at once and offer 从头播放 in a quiet line above the
 // progress bar, which goes away after 8 s or once the user seeks.
 const resumed = ref(0)
+// The browser refused to start with sound (no click on this page yet, e.g. a /play link opened directly):
+// playback starts muted and a line above the bar turns the sound on.
+const autoMuted = ref(false)
 let resumedTimer = 0
 const nextId = ref('')
 const srcIdx = ref(0)
@@ -104,7 +108,7 @@ const subtitles = computed(() => streams(src.value, 'Subtitle'))
 const curAudio = computed(() => audioIdx.value ?? defaultAudio(src.value)?.Index ?? null)
 const title = computed(() => it.value.type === 'Episode' ? it.value.series || '' : it.value.name || '')
 const subtitle = computed(() => it.value.type === 'Episode' ? `第 ${it.value.season ?? '?'} 季 第 ${it.value.episode ?? '?'} 集  ${it.value.name || ''}` : it.value.year ? String(it.value.year) : '')
-const shown = computed(() => !idle.value || !playing.value || !!panel.value || scrub.value != null || !!resumed.value)
+const shown = computed(() => !idle.value || !playing.value || !!panel.value || scrub.value != null || !!resumed.value || autoMuted.value)
 const shownTime = computed(() => scrub.value ?? target.value ?? cur.value)
 const describe = computed(() => {
   const v = streams(src.value, 'Video')[0]
@@ -205,8 +209,17 @@ async function load(at: number) {
     } else { fatal.value = '这个浏览器不支持转码播放（HLS）'; return }
   }
   v.playbackRate = rate.value
-  v.play().catch(e => { if (e.name !== 'AbortError') console.info('autoplay blocked:', e.name) })
+  start(v)
 }
+function start(v: HTMLVideoElement) {
+  v.play().catch(e => {
+    if (e.name !== 'NotAllowedError' || v.muted) return // AbortError: a newer load took over
+    v.muted = true
+    autoMuted.value = true
+    v.play().catch(e2 => console.info('autoplay blocked:', e2.name))
+  })
+}
+function unmute() { v().muted = false; autoMuted.value = false; if (v().volume === 0) v().volume = 0.5 }
 const reload = () => load(video.value?.currentTime || 0)
 
 function fromStart() {
@@ -281,7 +294,7 @@ function pickDefaultSub() {
 const v = () => video.value!
 function togglePlay() {
   if (!video.value) return
-  if (v().paused) { v().play().catch(e => console.info('play:', e.name)); showFlash('', 'play') }
+  if (v().paused) { start(v()); showFlash('', 'play') }
   else { v().pause(); showFlash('', 'pause') }
 }
 function seekTo(t: number) {
@@ -291,6 +304,7 @@ function seekTo(t: number) {
   target.value = t
   cur.value = t
   v().currentTime = t
+  if (v().paused && !v().ended) start(v()) // a seek plays from there
 }
 function seekBy(d: number) {
   if (!dur.value) return
@@ -306,7 +320,7 @@ function setVolume(x: number) {
   el.volume = Math.min(1, Math.max(0, x))
   el.muted = el.volume === 0
 }
-const toggleMute = () => { v().muted = !v().muted; if (!v().muted && v().volume === 0) v().volume = 0.5 }
+const toggleMute = () => { autoMuted.value = false; v().muted = !v().muted; if (!v().muted && v().volume === 0) v().volume = 0.5 }
 function setRate(r: number) { rate.value = r; v().playbackRate = r; panel.value = '' }
 async function toggleFull() {
   if (document.fullscreenElement) await document.exitFullscreen()
@@ -445,11 +459,13 @@ onMounted(async () => {
   el.volume = Math.min(1, Math.max(0, volume.value))
   undoSeek = coalesceSeeks(el)
   poke()
-  firstLink = api<{ url: string }>(`/v1/embyadmin/stream/${encodeURIComponent(props.id)}/link`, { timeoutMs: 30000 })
+  firstLink = takeLink(props.id) // warmed by the detail page when it came from there
   firstLink.catch(() => {}) // reported when load() awaits it
   // Streams come from Emby's analysis of the file, which takes seconds the first time an episode is opened;
   // direct play starts without them and only switches route if they show the browser can't play the file.
-  const streamsP = api<{ sources: Source[]; playSession: string }>(`/v1/embyadmin/play/${encodeURIComponent(props.id)}/sources`, { timeoutMs: 60000 })
+  // Asked once the link is in: Emby's probe goes through the same OpenList, which takes 2 requests a second.
+  const streamsP = firstLink.catch(() => null).then(() =>
+    api<{ sources: Source[]; playSession: string }>(`/v1/embyadmin/play/${encodeURIComponent(props.id)}/sources`, { timeoutMs: 60000 }))
   streamsP.catch(() => {}) // handled below once the item is in
   try { info.value = { ...(await api(`/v1/embyadmin/play/${encodeURIComponent(props.id)}`, { timeoutMs: 30000 })), sources: [] } } catch (e) { err.value = errText(e); return }
   mark('info')
@@ -531,6 +547,7 @@ const back = () => (history.length > 1 ? router.back() : router.push('/library')
     <!-- bottom -->
     <footer v-if="info && !err" class="bot" @click.stop>
       <Transition name="pop">
+        <div v-if="autoMuted" class="resume">浏览器要求先静音播放<span class="sep">·</span><button @click="unmute">开启声音</button></div>
         <div v-if="resumed" class="resume">从 <b class="tnum">{{ fmt(resumed) }}</b> 继续播放<span class="sep">·</span><button @click="fromStart">从头播放</button></div>
       </Transition>
       <div class="seek">

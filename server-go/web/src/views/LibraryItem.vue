@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { warmLink } from '../player/warm'
 import { Play, Heart, CircleCheck, RefreshCw, ScanSearch, Trash2, Share2, ExternalLink, ArrowLeft, Star, Copy, MoreHorizontal } from 'lucide-vue-next'
 import { DropdownMenuRoot, DropdownMenuTrigger, DropdownMenuPortal, DropdownMenuContent, DropdownMenuItem } from 'reka-ui'
 import Img from '../components/ui/Img.vue'
@@ -31,6 +32,9 @@ const firstEp = computed(() => {
   const regular = seasons.value.filter(s => s.season > 0).flatMap(s => s.episodes)
   return regular.find(e => !e.watched) || regular[0] || seasons.value[0]?.episodes[0]
 })
+// What 播放 opens: its 115 link is fetched now, so the player starts without waiting for it.
+const playId = computed(() => (it.value?.type === 'Series' ? firstEp.value?.id : it.value?.type === 'Movie' || it.value?.type === 'Episode' || it.value?.type === 'Video' ? it.value.id : undefined))
+watch(playId, id => { if (id) warmLink(id) }, { immediate: true })
 const saving = ref(false)
 async function toggle(field: 'watched' | 'favorite') {
   const item = it.value
@@ -134,7 +138,7 @@ const copy = (s: string) => navigator.clipboard?.writeText(s).then(() => toast('
         <Tabs v-model="season" :items="seasons.map(s => ({ value: String(s.season), label: s.season === 0 ? '特别篇' : `第 ${s.season} 季`, count: s.episodes.length }))" />
         <div class="eps">
           <div v-for="e in eps" :key="e.id" class="ep">
-            <RouterLink :to="`/play/${e.id}`" class="th">
+            <RouterLink :to="`/play/${e.id}`" class="th" @pointerenter="warmLink(e.id)">
               <Img :src="embyImg(e.image, 400)" ratio="16 / 9" />
               <span class="pl"><Play :size="16" fill="currentColor" /></span>
               <span v-if="e.episode != null" class="no tnum">{{ e.episode }}</span>

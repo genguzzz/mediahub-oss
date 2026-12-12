@@ -512,11 +512,12 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 		return map[string]any{"sources": sources, "playSession": pi.PlaySessionID}, nil
 	})
 
-
-	// The CDN link for direct play, resolved here so the browser points <video> at the CDN itself: then every
-	// Range request goes through the page's 115 guard (web/public/web/sw.js), the first one included. The
-	// gateway answers 307 with a link bound to the requesting User-Agent, so the browser's is forwarded.
-	// url "" = no redirect (Emby serves the file itself): the client plays through /emby instead.
+	// The CDN link for direct play, resolved here so the browser points <video> at the 115 CDN itself. The strm
+	// URL comes from the item (Emby answers that in milliseconds, without probing) and is asked of OpenList
+	// directly, stopping at its redirect: the link is bound to the User-Agent, so the browser's is forwarded.
+	// The Emby gateway is not involved: it follows the link to the CDN itself before answering, and that first
+	// connection from here to 115 costs 1–4 s the browser then pays again. url "" = not a strm (Emby serves the
+	// file): the client plays through /emby.
 	noFollow := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	h("GET /v1/embyadmin/stream/{id}/link", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		id, err := pathID(r, "id")
@@ -527,66 +528,54 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 		if source != "" && !idRx.MatchString(source) {
 			return nil, httpx.Errf(400, "source 不合法")
 		}
-		if cfg.EmbyPlayURL == "" {
-			return nil, httpx.Errf(503, "没有配置 Emby 播放地址（EMBY_PLAY_URL）")
+		res, err := em.Items(r.Context(), url.Values{"Ids": {id}, "Fields": {"MediaSources"}})
+		if err != nil {
+			return nil, upstream("读取条目", err)
 		}
-		q := url.Values{"static": {"true"}}
-		if source != "" {
-			q.Set("MediaSourceId", source)
+		if len(res.Items) == 0 || len(res.Items[0].MediaSources) == 0 {
+			return nil, httpx.Errf(404, "Emby 里没有这个条目的文件")
 		}
-		req, _ := http.NewRequestWithContext(r.Context(), "GET", cfg.EmbyPlayURL+"/emby/Videos/"+id+"/stream?"+q.Encode(), nil)
-		req.Header.Set("X-Emby-Token", cfg.EmbyAPIKey)
+		ms := res.Items[0].MediaSources[0]
+		for _, m := range res.Items[0].MediaSources {
+			if m.ID == source {
+				ms = m
+			}
+		}
+		target := ms.Path
+		for _, base := range []string{cfg.OpenListPublic, cfg.EmbyPlayURL} { // strm bases that mean "this OpenList"
+			if base != "" && strings.HasPrefix(target, base+"/d/") {
+				target = cfg.OpenListURL + strings.TrimPrefix(target, base)
+			}
+		}
+		if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+			return map[string]any{"url": ""}, nil
+		}
+		req, err := http.NewRequestWithContext(r.Context(), "GET", target, nil)
+		if err != nil {
+			return nil, httpx.Errf(502, "这个条目的 strm 地址不对")
+		}
 		req.Header.Set("User-Agent", r.UserAgent())
 		req.Header.Set("Range", "bytes=0-0")
 		t0 := time.Now()
-		res, err := noFollow.Do(req)
+		resp, err := noFollow.Do(req)
 		if err != nil {
 			return nil, upstream("读取播放地址", err)
 		}
-		res.Body.Close()
-		ms := time.Since(t0).Milliseconds()
-		if ms > 3000 {
-			slog.Info("slow stream link", "mod", "web", "item", id, "ms", ms)
+		resp.Body.Close()
+		took := time.Since(t0).Milliseconds()
+		if took > 2000 {
+			slog.Info("slow stream link", "mod", "web", "item", id, "ms", took)
 		}
-		loc := res.Header.Get("Location")
-		// The gateway may hand back an address the browser can't use as is: the docker-internal OpenList
-		// base a strm holds (asked through OPENLIST_URL instead), or its own /d/ path that redirects on to
-		// 115. Follow those hops here (without the key) so the page gets the 115 link, or the real error.
-		for hop := 0; hop < 3 && res.StatusCode >= 300 && res.StatusCode < 400; hop++ {
-			next := ""
-			switch {
-			case cfg.OpenListPublic != cfg.OpenListURL && strings.HasPrefix(loc, cfg.OpenListPublic+"/"):
-				next = cfg.OpenListURL + strings.TrimPrefix(loc, cfg.OpenListPublic)
-			case strings.HasPrefix(loc, cfg.EmbyPlayURL+"/") && !strings.Contains(loc, "/emby/") && (cfg.EmbyAPIKey == "" || !strings.Contains(loc, cfg.EmbyAPIKey)):
-				next = loc
-			}
-			if next == "" {
-				break
-			}
-			req, _ := http.NewRequestWithContext(r.Context(), "GET", next, nil)
-			req.Header.Set("User-Agent", r.UserAgent())
-			req.Header.Set("Range", "bytes=0-0")
-			if res, err = noFollow.Do(req); err != nil {
-				return nil, upstream("读取播放地址", err)
-			}
-			res.Body.Close()
-			if res.StatusCode >= 400 {
-				slog.Warn("stream link hop failed", "mod", "web", "item", id, "hop", hop+1, "status", res.StatusCode)
-				return nil, httpx.Errf(502, "读取不到这个文件（OpenList 返回 %d）：115 里的文件可能已被移动或删除，可以在媒体库里重新入库", res.StatusCode)
-			}
-			loc = res.Header.Get("Location")
-		}
-		if res.StatusCode < 300 || res.StatusCode >= 400 || loc == "" {
-			if res.StatusCode >= 400 {
-				return nil, httpx.Errf(502, "Emby 播放地址返回 %d", res.StatusCode)
-			}
-			return map[string]any{"url": ""}, nil
+		loc := resp.Header.Get("Location")
+		if resp.StatusCode >= 400 {
+			slog.Warn("stream link failed", "mod", "web", "item", id, "status", resp.StatusCode)
+			return nil, httpx.Errf(502, "读取不到这个文件（OpenList 返回 %d）：115 里的文件可能已被移动或删除，可以在媒体库里重新入库", resp.StatusCode)
 		}
 		u, err := url.Parse(loc)
-		if err != nil || u.Scheme != "https" && u.Scheme != "http" || cfg.EmbyAPIKey != "" && strings.Contains(loc, cfg.EmbyAPIKey) || strings.HasPrefix(loc, cfg.EmbyPlayURL) {
-			return map[string]any{"url": ""}, nil // relative, back to the gateway, or carrying the key: stay on /emby
+		if resp.StatusCode < 300 || err != nil || u.Scheme != "https" && u.Scheme != "http" {
+			return map[string]any{"url": ""}, nil // served by OpenList itself (not 115): play through /emby
 		}
-		return map[string]any{"url": loc, "ms": ms}, nil
+		return map[string]any{"url": loc, "ms": took}, nil
 	})
 
 	// Progress reports as the app's user (UserData resume position). Skipped when the server is not signed in.

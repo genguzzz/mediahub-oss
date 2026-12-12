@@ -5,17 +5,21 @@ package web
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/subtle"
 	"io"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/genguzzz/mediahub-oss/server-go/internal/config"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/emby"
@@ -60,6 +64,13 @@ func Register(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 			h.Set("service-worker-allowed", "/") // the 115 CDN guard controls the whole app (web/public/web/sw.js)
 		}
 		h.Set("x-content-type-options", "nosniff")
+		if gz := gzipped(files, r); gz != nil {
+			h.Set("content-encoding", "gzip")
+			h.Set("vary", "accept-encoding")
+			h.Set("content-type", mime.TypeByExtension(path.Ext(r.URL.Path)))
+			_, _ = w.Write(gz)
+			return
+		}
 		static.ServeHTTP(w, r)
 	})
 	mux.Handle("/emby/", embyProxy(cfg))
@@ -206,4 +217,28 @@ func embyProxy(cfg *config.Config) http.Handler {
 		r.Header.Set("accept-encoding", "identity")
 		rp.ServeHTTP(w, r)
 	})
+}
+
+// gzipped returns the gzip of a hashed script or stylesheet when the client takes gzip (compressed once, kept):
+// the app's JavaScript is about a third of its size compressed, which matters on a first visit.
+var gzCache sync.Map
+
+func gzipped(files fs.FS, r *http.Request) []byte {
+	ext := path.Ext(r.URL.Path)
+	if !strings.HasPrefix(r.URL.Path, "/web/assets/") || ext != ".js" && ext != ".css" || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		return nil
+	}
+	if b, ok := gzCache.Load(r.URL.Path); ok {
+		return b.([]byte)
+	}
+	raw, err := fs.ReadFile(files, strings.TrimPrefix(r.URL.Path, "/"))
+	if err != nil {
+		return nil // let the file server answer (404)
+	}
+	var buf bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	_, _ = zw.Write(raw)
+	_ = zw.Close()
+	gzCache.Store(r.URL.Path, buf.Bytes())
+	return buf.Bytes()
 }
