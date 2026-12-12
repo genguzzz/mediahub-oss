@@ -733,3 +733,31 @@ func normTitle(s string) string {
 	s = strings.ReplaceAll(s, "the animation", "")
 	return keepRe.ReplaceAllString(s, "")
 }
+
+// ToSimplified: Traditional → Simplified Chinese, character by character (里番 ingest compares Bangumi's names).
+func ToSimplified(s string) string { return toSimplified(s) }
+
+// HanimeJapanese: a romaji series name (English-subbed 里番 releases) → its Japanese title from hanime's database,
+// which Bangumi can search ("" when not known). A release often carries a short name: the start of hanime's
+// series name counts.
+func HanimeJapanese(name string, normf func(string) string) string {
+	idx, err := hanimeLoad()
+	if err != nil || idx == nil {
+		return ""
+	}
+	n := normf(name)
+	if len([]rune(n)) < 5 {
+		return ""
+	}
+	for _, e := range idx.items {
+		jp := strings.TrimSpace(jpRe.FindString(e.titles))
+		if jp == "" {
+			continue
+		}
+		sn := normf(e.series)
+		if n == sn || (len([]rune(n)) >= 6 && strings.HasPrefix(sn, n)) || (len([]rune(sn)) >= 8 && strings.Contains(n, sn)) {
+			return jp
+		}
+	}
+	return ""
+}

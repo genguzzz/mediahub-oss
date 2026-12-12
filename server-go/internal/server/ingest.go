@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/genguzzz/mediahub-oss/server-go/internal/adult"
+	"github.com/genguzzz/mediahub-oss/server-go/internal/auth"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/config"
 	"log/slog"
 	"net/http"
@@ -465,7 +467,19 @@ func (s *S) registerPipeline(mux *http.ServeMux) {
 			return nil, httpx.BadRequest("")
 		}
 		if b.Kind == "av" || b.Kind == "hentai" {
-			return nil, httpx.Errf(501, "AV / 里番入库：Go 版服务端还没实现（第二阶段）")
+			if !auth.AdultAllowed(r.Context(), s.St) {
+				return nil, httpx.Errf(403, "成人内容未开启")
+			}
+			if err := s.Pipe.Ready(); err != nil {
+				return map[string]any{"ok": false, "error": err.Error()}, nil
+			}
+			if b.Kind == "hentai" {
+				out := s.Hentai.Submit(r.Context(), b.Magnet, b.Title, 0)
+				slog.Info("ingest", "mod", "server", "kind", "hentai", "ok", out["ok"])
+				return out, nil
+			}
+			res := s.AV.Add(r.Context(), []string{b.Magnet}, b.DryRun, false)
+			return avResult(res), nil
 		}
 		if b.TmdbID == 0 {
 			return nil, httpx.Errf(400, "影视入库需要先选定作品")
@@ -521,7 +535,11 @@ func (s *S) registerPipeline(mux *http.ServeMux) {
 		if err != nil {
 			return nil, err
 		}
-		return s.Pipe.List(r.Context(), limit, true), nil
+		out := s.Pipe.List(r.Context(), limit, true)
+		if auth.AdultAllowed(r.Context(), s.St) {
+			out["adult"] = s.AV.Rows(r.Context()) // inbox files no task knows (AV tasks are ordinary rows)
+		}
+		return out, nil
 	}))
 	mux.HandleFunc("POST /v1/pipeline/run", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		s.Pipe.Kick()
@@ -660,8 +678,141 @@ func (s *S) registerPipeline(mux *http.ServeMux) {
 		}
 		return map[string]any{"ok": true, "removed": n}, nil
 	}))
-	mux.Handle("POST /v1/av/cancel", notYet("AV"))
-	mux.Handle("POST /v1/av/retry", notYet("AV"))
+	// AV: 番号 / magnets (sukebei picks the release for a 番号), MDC inbox entries no task knows, retry of MDC failures
+	mux.HandleFunc("POST /v1/av/add", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var b struct {
+			Items  []string `json:"items"`
+			DryRun bool     `json:"dryRun"`
+			Force  bool     `json:"force"`
+		}
+		if err := httpx.Body(r, &b); err != nil || len(b.Items) == 0 || len(b.Items) > 50 {
+			return nil, httpx.BadRequest("")
+		}
+		if err := s.Pipe.Ready(); err != nil {
+			return map[string]any{"ok": false, "error": err.Error()}, nil
+		}
+		return avResult(s.AV.Add(r.Context(), b.Items, b.DryRun, b.Force)), nil
+	}))
+	mux.HandleFunc("POST /v1/av/cancel", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var b struct {
+			Key   string `json:"key"`
+			Files bool   `json:"files"`
+		}
+		if err := httpx.Body(r, &b); err != nil || b.Key == "" || len(b.Key) > 400 {
+			return nil, httpx.BadRequest("")
+		}
+		return s.AV.Cancel(r.Context(), b.Key, b.Files), nil
+	}))
+	mux.HandleFunc("POST /v1/av/retry", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var b struct {
+			Name string `json:"name"`
+		}
+		_ = httpx.Body(r, &b)
+		if !s.AV.Configured() {
+			return map[string]any{"ok": false, "error": "未配置 MDC：设置 MDC_URL"}, nil
+		}
+		n, err := s.AV.Retry(r.Context(), b.Name)
+		if err != nil {
+			return map[string]any{"ok": false, "error": err.Error()}, nil
+		}
+		slog.Info("av retry", "mod", "server", "name", b.Name, "requeued", n)
+		return map[string]any{"ok": true, "requeued": n}, nil
+	}))
+	// 里番: follow list, its jobs, naming the Bangumi subject of a task, importing the plugin's state
+	mux.HandleFunc("GET /v1/hentai", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		return s.Hentai.Status(), nil
+	}))
+	mux.HandleFunc("POST /v1/hentai/follow", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var b struct {
+			Titles []string `json:"titles"`
+			Search *bool    `json:"search"`
+		}
+		if err := httpx.Body(r, &b); err != nil || len(b.Titles) == 0 || len(b.Titles) > 100 {
+			return nil, httpx.BadRequest("")
+		}
+		added := s.Hentai.Follow(b.Titles)
+		out := map[string]any{"ok": true, "added": added}
+		if b.Search == nil || *b.Search {
+			rep, err := s.Hentai.Search(r.Context(), true, b.Titles)
+			out["report"] = rep
+			if err != nil {
+				out["error"] = err.Error()
+			}
+		}
+		return out, nil
+	}))
+	mux.HandleFunc("POST /v1/hentai/run", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var b struct {
+			RSS    bool `json:"rss"`
+			Search bool `json:"search"`
+		}
+		_ = httpx.Body(r, &b)
+		out := map[string]any{"ok": true}
+		if b.RSS {
+			n, err := s.Hentai.RSS(r.Context(), true)
+			out["rss"] = n
+			if err != nil {
+				out["ok"], out["error"] = false, err.Error()
+			}
+		}
+		if b.Search {
+			rep, err := s.Hentai.Search(r.Context(), true, nil)
+			out["report"] = rep
+			if err != nil {
+				out["ok"], out["error"] = false, err.Error()
+			}
+		}
+		return out, nil
+	}))
+	mux.HandleFunc("POST /v1/pipeline/{hash}/bangumi", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		h := r.PathValue("hash")
+		var b struct {
+			ID int `json:"id"`
+		}
+		if err := httpx.Body(r, &b); err != nil || b.ID <= 0 || !hashRx.MatchString(h) {
+			return nil, httpx.BadRequest("")
+		}
+		out := s.Hentai.SetBangumi(r.Context(), h, b.ID)
+		slog.Info("hentai bangumi set", "mod", "server", "task", h[:8], "id", b.ID, "ok", out["ok"])
+		return out, nil
+	}))
+	mux.HandleFunc("POST /v1/hentai/import", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var b struct {
+			Downloaded map[string]*adult.Series `json:"downloaded"`
+			Catalog    []adult.CatalogEntry     `json:"catalog"`
+		}
+		if err := httpx.Body(r, &b); err != nil {
+			return nil, httpx.BadRequest("")
+		}
+		n, m := s.Hentai.Import(b.Downloaded, b.Catalog)
+		return map[string]any{"ok": true, "series": n, "catalog": m}, nil
+	}))
+}
+
+// avResult: one submit result list → ok when anything went through, else the reasons.
+func avResult(res []map[string]any) map[string]any {
+	ok := false
+	var why []string
+	for _, r := range res {
+		if r["ok"] == true {
+			ok = true
+		}
+		if e, _ := r["error"].(string); e != "" {
+			who, _ := r["code"].(string)
+			if who == "" {
+				who, _ = r["item"].(string)
+			}
+			why = append(why, who+"："+e)
+		}
+	}
+	out := map[string]any{"ok": ok, "results": res}
+	if !ok {
+		out["error"] = strings.Join(why, "；")
+		if len(why) == 0 {
+			out["error"] = "没有可提交的条目"
+		}
+	}
+	return out
 }
 
 // candidates: other releases for the same work / season / episodes, scored; current and blacklisted marked.
@@ -878,7 +1029,7 @@ func (s *S) overview(ctx context.Context) map[string]any {
 			failed++
 		}
 	}
-	out := map[string]any{"pipeline": map[string]any{"downloading": down, "waiting": waiting, "failed": failed, "av": 0},
+	out := map[string]any{"pipeline": map[string]any{"downloading": down, "waiting": waiting, "failed": failed, "av": len(s.AV.Rows(ctx))},
 		"qb": nil, "emby": nil, "subscriptions": len(s.Subs.List())}
 	if s.QB.Configured() {
 		if q, err := s.qbSummary(ctx); err == nil {
@@ -973,6 +1124,24 @@ func (s *S) runHealth(ctx context.Context) map[string]any {
 	}
 	if a := s.Subs.AutoLast(); a != nil && a.Error != "" && s.Cfg.AutoSubscribe != "" {
 		subJobs = append(subJobs, map[string]any{"id": "auto", "title": "自动订阅", "detail": a.Error})
+	}
+	// AV / 里番
+	var mdcRows []map[string]any
+	for h, t := range tasks {
+		if t.Meta.Str("kind") == "av" && t.Status == "scrape-failed" {
+			mdcRows = append(mdcRows, row(h, t, t.FailReason))
+		}
+	}
+	add("mdc_failed", "AV 刮削失败", mdcRows, "error", "在任务详情里点「重新刮削」；番号认错时先在 MDC 网页里改名")
+	var inboxRows []map[string]any
+	for _, e := range s.AV.Orphans(ctx) {
+		inboxRows = append(inboxRows, map[string]any{"id": e.Name, "title": e.Name, "detail": "在 MDC 收件箱里，没有任务管它（接手前留下的）"})
+	}
+	add("av_inbox", "AV 收件箱里没人管的文件", inboxRows, "warn", "入库页 AV 行点「重新刮削」交给 MDC，或移除")
+	if bad, err := s.Hentai.Unidentified(ctx); err != nil {
+		errs = append(errs, "里番库："+err.Error())
+	} else {
+		add("hentai_ids", "里番没按 Bangumi ID 识别", bad, "warn", "点「识别」按目录名里的 bangumiid 识别")
 	}
 	add("subscribe_jobs", "订阅后台出错", subJobs, "warn", "看订阅页的状态和服务端日志（mod=subscribe）；Prowlarr 索引器出错在 Prowlarr 里处理")
 	if s.Emby.Configured() {
@@ -1274,6 +1443,11 @@ func (s *S) registerOverview(mux *http.ServeMux) {
 			res = map[string]any{"ok": n > 0, "confirmed": n}
 			if n == 0 {
 				res["error"] = "Emby 里还没刮削好，请在任务详情里重新生成 strm"
+			}
+		case "hentai_ids":
+			res = map[string]any{"ok": s.Hentai.FixByID(r.Context(), b.ID)}
+			if res["ok"] != true {
+				res["error"] = "目录名里没有 bangumiid，或 Emby 的 Bangumi 插件按这个 ID 找不到"
 			}
 		case "no_poster":
 			if err := s.Emby.RefreshItem(r.Context(), b.ID, true); err != nil {

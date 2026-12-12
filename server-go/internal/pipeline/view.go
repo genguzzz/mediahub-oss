@@ -70,6 +70,10 @@ func Steps(t *Task) (string, []Step, bool) {
 	via := tern(t.Buffer != nil, "NAS 缓冲", "115 离线")
 	keys := []string{"select", "submit", "download", "strm", "scrape", "finish"}
 	labels := []string{"搜索选片", "提交", via, "生成 strm", "Emby 刮削", "完成"}
+	av := t.kind() == "av"
+	if av {
+		labels[3], labels[4] = "写入 MDC 收件箱", "MDC 刮削"
+	}
 	pos, hasPos := map[string]int{"downloading": 2, "buffer": 2, "uploaded": 3, "scraping": 4, "done": tern(t.Emby > 0, 6, 4)}[st]
 	if !hasPos && st == "done" {
 		pos, hasPos = tern(t.Emby > 0, 6, 4), true
@@ -79,7 +83,7 @@ func Steps(t *Task) (string, []Step, bool) {
 	if dlDone {
 		pos = 3
 	}
-	errAt, hasErr := map[string]int{"too-big": 2, "dead": 2, "no-video": 3, "strm-failed": 3, "needs-id": 3}[st]
+	errAt, hasErr := map[string]int{"too-big": 2, "dead": 2, "no-video": 3, "strm-failed": 3, "needs-id": 3, "scrape-failed": 4}[st]
 	if st == "done" && t.Emby < 0 {
 		errAt, hasErr = 4, true
 	}
@@ -108,18 +112,28 @@ func Steps(t *Task) (string, []Step, bool) {
 	}
 	stage := map[string]string{"downloading": via + "下载中", "buffer": "NAS 缓冲下载，逐个上传 115", "uploaded": "等待生成 strm",
 		"strm-failed": "生成 strm 连续失败，已停止重试", "needs-id": "没有 TMDb 条目，请选择作品后入库", "too-big": "种子太大，已放弃",
-		"dead": "下载失败", "no-video": "没认出可入库的视频", "superseded": "库里已有其他版本", "cancelled": "已取消"}[st]
+		"dead": "下载失败", "no-video": "没认出可入库的视频", "superseded": "库里已有其他版本", "cancelled": "已取消",
+		"scrape-failed": "MDC 刮削失败"}[st]
+	if st == "needs-id" && t.kind() == "hentai" {
+		stage = "Bangumi 上没找到这部，请指定 Bangumi ID"
+	}
 	if stage == "" {
 		stage = st
 	}
 	if dlDone {
 		stage = "生成 strm 中"
 	}
-	if hasErr && t.FailReason != "" && (st == "dead" || st == "too-big" || st == "no-video") {
+	if hasErr && t.FailReason != "" && (st == "dead" || st == "too-big" || st == "no-video" || st == "scrape-failed") {
 		stage += "：" + t.FailReason
 	}
 	if st == "done" {
 		stage = tern(t.Emby > 0, "已入库", tern(t.Emby < 0, "Emby 未能刮削，需手动识别", "已生成 strm，等待 Emby 刮削"))
+		if av && t.Emby == 0 {
+			stage = tern(t.Meta.Str("mdc") == "scraping", "MDC 刮削中", "已写入 MDC 收件箱，等待交给 MDC")
+			if e := t.Meta.Str("mdc_err"); e != "" {
+				stage = e
+			}
+		}
 		if t.IdentityWarn != "" {
 			stage = "可能认错：" + t.IdentityWarn
 		}
@@ -558,6 +572,15 @@ func (p *Pipeline) Delete(ctx context.Context, h string, files bool) map[string]
 		}
 		if t.Name != "" {
 			rm(t.Dir + "/" + t.Name)
+		}
+		if t.kind() == "av" { // MDC's folder (NFO, images) and the 115 folder it was moved to; or the inbox strm
+			if tg := t.Meta.Str("target"); strings.HasPrefix(tg, "AV/library/") && strings.Count(tg, "/") >= 4 {
+				d, _ := split(tg)
+				rm(p.libOL + "/" + d)
+				rm(p.root + "/AV/" + strings.TrimPrefix(d, "AV/library/"))
+			} else if n := t.Meta.Str("strm"); n != "" {
+				rm(p.libOL + "/AV/download/" + n)
+			}
 		}
 	}
 	_ = p.d.St.Delete(coll, h)

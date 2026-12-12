@@ -61,6 +61,10 @@ type Config struct {
 	Policy string // optional JSON overriding the selection policy
 
 	AssrtToken string // optional: 射手网 (assrt.net) API token for online subtitles; never logged
+
+	MDCURL       string // MDC (AV scraper) backend; empty = AV ingest stops at MDC's inbox
+	BangumiToken string // optional: Bangumi API token for 里番 identification; never logged
+	HentaiAuto   bool   // HENTAI_AUTO=1: follow list + sukebei RSS 里番 ingest on their own
 	// AdminUsers: the Emby user IDs that administer this site. Sign-in is Emby's, but being an Emby administrator
 	// is a separate matter: when the list is set, only these accounts are admins here; when empty, Emby's own
 	// administrators are.
@@ -123,6 +127,9 @@ func Load() (*Config, error) {
 	c.EmbyPlayURL = strings.TrimRight(env("EMBY_PLAY_URL", c.EmbyURL), "/")
 	c.BufferMaxGB, _ = strconv.ParseFloat(env("BUFFER_MAX_GB", "20"), 64)
 	c.AssrtToken = strings.TrimSpace(os.Getenv("ASSRT_TOKEN"))
+	c.MDCURL = strings.TrimRight(os.Getenv("MDC_URL"), "/")
+	c.BangumiToken = strings.TrimSpace(os.Getenv("BANGUMI_TOKEN"))
+	c.HentaiAuto = os.Getenv("HENTAI_AUTO") == "1"
 	for _, id := range strings.Split(os.Getenv("ADMIN_USERS"), ",") {
 		if id = strings.TrimSpace(id); id != "" {
 			c.AdminUsers = append(c.AdminUsers, strings.ToLower(id))

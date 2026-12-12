@@ -31,6 +31,7 @@ iPhone 影库 / 浏览器 ──HTTPS──▶ mediahub (Go, :8793)
 | `internal/policy` | 关键词、特征、打分、`pick` | `policy.py` |
 | `internal/search` | 渐进搜索任务（SSE 推送、翻页、复用、取消） | `hub.py` 渐进搜索 |
 | `internal/pipeline` | 任务、提交、115 跟踪、缓冲、strm、Emby 确认、黑名单、事件 | `pipeline.py`、`hub.py` 任务部分 |
+| `internal/adult` | AV（番号/磁力 → 115 → MDC 收件箱 → MDC 刮削结果 → 原片挪到 `AV/<演员>/<番号>/`）与里番（Bangumi 识别 → `里番/<中文名> [bangumiid=N]/Season 1`），走同一条流水线；追更目录 + sukebei RSS（`HENTAI_AUTO=1`） | `adult.py`、`hub.py` AV/里番部分 |
 | `internal/subscribe` | 订阅存储、每集状态、定时搜索、RSS 检查（`rss.go`）、自动订阅新番与守卫（`auto.go`） | MP 订阅 + RSS、自动订阅助手、插件订阅守卫 |
 | `internal/testfake` | 测试用的 Prowlarr / TMDb / 115 / OpenList / qBittorrent / Bangumi 假服务 | — |
 | `internal/subsearch` | 在线字幕：迅雷（免密钥）、射手网（可选 `ASSRT_TOKEN`）、sub_share（直接读 GitHub，只收动画）；字幕按时间读成文本 | `subsearch.ts`、`assrt.ts`、`subtitles.ts`、插件 `subs.py` 的查找部分 |
@@ -49,8 +50,18 @@ iPhone 影库 / 浏览器 ──HTTPS──▶ mediahub (Go, :8793)
 
 ## 分阶段
 
-1. **本阶段**：App 主要 `/v1` 接口；TMDb 搜索/详情/发现（TMDb 榜单 + Bangumi 每日放送；api.bgm.tv 从服务器要 15–25 秒且偶尔 502，所以保留上一次取到的放送表直接用，超过 6 小时在后台刷新，失败时记日志并继续用旧的）；渐进资源搜索 + 选片打分；影视入库（115 离线 → strm → Emby 刷新 → 推送确认）、任务列表/事件/重试/取消/删除/黑名单/换资源；订阅（新增、删除、每集状态、定时搜索）；在线源目录；OTA；Web 界面（浏览、播放、Emby 管理、发现、搜索入库、订阅、任务、健康）；Dockerfile。
-2. **下一阶段**：NAS 缓冲的逐个上传、合并季/绝对集号换算的全部细节、自动补字幕（sub_share）、豆瓣榜单、AV（MDC 收件箱）与里番（Bangumi 目录）入库步骤、字幕安装（`POST /v1/emby/item/{id}/subtitles/install`；在线字幕搜索 `/v1/subs/search|files|read` 已实现，见 `internal/subsearch`）、AI 助手（`/v1/ai/*`）、UGC（B 站 / YouTube）。这些接口在本阶段返回 501 和中文说明，App 里对应功能显示错误而不是崩溃。
+1. **本阶段**：App 主要 `/v1` 接口；TMDb 搜索/详情/发现（TMDb 榜单 + Bangumi 每日放送；api.bgm.tv 从服务器要 15–25 秒且偶尔 502，所以保留上一次取到的放送表直接用，超过 6 小时在后台刷新，失败时记日志并继续用旧的）；渐进资源搜索 + 选片打分；AV / 里番入库（见下文「AV 与里番」）；影视入库（115 离线 → strm → Emby 刷新 → 推送确认）、任务列表/事件/重试/取消/删除/黑名单/换资源；订阅（新增、删除、每集状态、定时搜索）；在线源目录；OTA；Web 界面（浏览、播放、Emby 管理、发现、搜索入库、订阅、任务、健康）；Dockerfile。
+2. **下一阶段**：NAS 缓冲的逐个上传、合并季/绝对集号换算的全部细节、自动补字幕（sub_share）、豆瓣榜单、字幕安装（`POST /v1/emby/item/{id}/subtitles/install`；在线字幕搜索 `/v1/subs/search|files|read` 已实现，见 `internal/subsearch`）、AI 助手（`/v1/ai/*`）、UGC（B 站 / YouTube）。这些接口在本阶段返回 501 和中文说明，App 里对应功能显示错误而不是崩溃。
+
+## AV 与里番
+
+和影视共用一条流水线（115 离线、卡住提示、NAS 缓冲、换资源、黑名单、事件），只有入库和刮削两步不同：
+
+- **AV**：`POST /v1/ingest`（`kind: av`，磁力）或 `POST /v1/av/add`（番号 / 磁力；番号在 sukebei 真人区挑 FHD ≤ 9 GB > 720p，中文字幕、做种多优先）。115 下完后最大的视频写成 `AV/download/<番号>[-C].strm`（MDC 的收件箱），同一轮交给 MDC（`MDC_URL`，网页「手动任务」用的同一个接口）。MDC 不能通知，只有在有 AV 任务等它时每轮（2 分钟）读一次它的任务表：刮好的按 MDC 的目标路径把 115 原片挪到 `<MEDIA_ROOT>/AV/<演员>/<番号>/`、改写 strm、删掉收件箱里的硬链接副本、通知 Emby；失败的任务显示「MDC 刮削失败」和原因，`POST /v1/av/retry` 重新交。
+- **收件箱里没有任务管的 strm**（不是本服务写的，例如接手前留下的）：在收件箱放了一小时以上才算（旧插件同时运行时几分钟内就会交走），列在入库页 AV 行和健康检查 `av_inbox`，不会自动处理；点「重新刮削」（`/v1/av/retry {name}`）才变成一个任务交给 MDC，「移除」（`/v1/av/cancel {key: "inbox:<名>"}`）删掉它。
+- **里番**：`POST /v1/ingest`（`kind: hentai`，磁力 + 发布标题）。系列名从标题解析，Bangumi 识别：有 `BANGUMI_TOKEN` 用 API，否则经 Emby 的 Bangumi 插件（能搜到 R18），再退到 Bangumi 公开搜索；只有罗马音的先经 AniDB 标题表（FlareSolverr + `PROXY_115` 家宽出口，每天一次）或 hanime 数据库换成日文原名。认不出来任务停在「Bangumi 上没找到这部」，`POST /v1/pipeline/{hash}/bangumi {id}` 指定后继续。Emby 推送这一部时确认（有 Bangumi ID 和海报）；目录写了 `[bangumiid=N]` 而 Emby 认成别的，当场按 N 识别。健康检查 `hentai_ids` 列出没按 ID 识别的系列，可一键识别。
+- **追更目录与 sukebei RSS**（`HENTAI_AUTO=1`，默认关）：RSS 每 30 分钟只收追更目录里的系列或已知里番工作室的发布，追更目录每天在 sukebei 搜一次没齐的系列。旧 MoviePilot 插件还在跑同样的任务时不要打开，否则两边会重复下载。`GET /v1/hentai` 看状态，`POST /v1/hentai/follow {titles}` 加追更并立即搜索，`POST /v1/hentai/run {rss, search}` 立即跑一次，`POST /v1/hentai/import` 导入插件的系列状态和追更目录。
+- 标题解析、番号、相似度与插件逐字对照过：150 条 sukebei 实际标题的解析结果和 1800 对标题的相似度完全一致。
 
 ## 运行
 

@@ -174,6 +174,9 @@ func (o *OpenList) Mkdir(ctx context.Context, p string) error {
 func (o *OpenList) Move(ctx context.Context, src, dst string, names []string) error {
 	return o.Call(ctx, "/api/fs/move", map[string]any{"src_dir": src, "dst_dir": dst, "names": names}, nil)
 }
+func (o *OpenList) Rename(ctx context.Context, p, name string) error {
+	return o.Call(ctx, "/api/fs/rename", map[string]any{"path": p, "name": name}, nil)
+}
 func (o *OpenList) Copy(ctx context.Context, src, dst string, names []string) error {
 	return o.Call(ctx, "/api/fs/copy", map[string]any{"src_dir": src, "dst_dir": dst, "names": names}, nil)
 }

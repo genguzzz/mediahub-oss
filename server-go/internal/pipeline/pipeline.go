@@ -40,7 +40,21 @@ type Deps struct {
 	OnFail func(h string, t *Task, reason string)
 }
 
+// Kind: the ingest and scrape steps of a kind other than 影视 (AV, 里番); everything else is the shared pipeline.
+type Kind interface {
+	// Finish: the task's video files on 115 are ready (vids: every video under the task's folder, biggest first).
+	// → the strm written (OpenList paths) and how many were already in the library. Nothing made, nothing kept and
+	// no error = not usable; a kind that needs a decision first (identification) sets t.Status itself.
+	Finish(ctx context.Context, h string, t *Task, vids []clients.WalkItem) (made []string, kept int, err error)
+	// Confirm: is the work scraped (Emby, or MDC for AV)? → when, and a summary; 0 = not yet.
+	Confirm(ctx context.Context, h string, t *Task) (int64, string)
+	// Folder: the work's folder as Emby sees it, to match Emby's pushes ("" = confirmed another way).
+	Folder(t *Task) string
+}
+
 type Pipeline struct {
+	kinds    map[string]Kind
+	rounds   []func(ctx context.Context)
 	d        Deps
 	root     string
 	libOL    string
@@ -61,6 +75,17 @@ type Pipeline struct {
 func New(d Deps) *Pipeline {
 	return &Pipeline{d: d, root: strings.TrimRight(d.Cfg.MediaRoot, "/"), libOL: strings.TrimRight(d.Cfg.LibOLRoot, "/"), kick: make(chan struct{}, 1)}
 }
+
+// SetKind: kind ("av", "hentai") → its steps.
+func (p *Pipeline) SetKind(kind string, k Kind) {
+	if p.kinds == nil {
+		p.kinds = map[string]Kind{}
+	}
+	p.kinds[kind] = k
+}
+
+// OnRound: fn runs after every pipeline round that had work (AV: hand new strm to MDC, read MDC's results).
+func (p *Pipeline) OnRound(fn func(ctx context.Context)) { p.rounds = append(p.rounds, fn) }
 
 func (p *Pipeline) SetOnFail(fn func(h string, t *Task, reason string)) { p.d.OnFail = fn }
 
@@ -637,7 +662,14 @@ func (p *Pipeline) Run(ctx context.Context) {
 	for _, h := range buffered {
 		p.persist(h, tasks[h])
 	}
+	for _, fn := range p.rounds {
+		fn(ctx)
+	}
+	tasks = p.Load()
 	for h, t := range tasks {
+		if k := p.kinds[t.kind()]; k != nil && k.Folder(t) == "" {
+			continue // confirmed by its own round (AV: MDC), which reports its own failures
+		}
 		if t.Status == "done" && t.Emby == 0 && now()-max(t.Done, t.Added) > embyGiveUp {
 			t.Emby = -now()
 			p.Event(h, "emby", "入库 3 小时 Emby 还没刮削（没收到 Emby 推送），请重新生成 strm 并刮削", "error")
@@ -772,6 +804,10 @@ func (p *Pipeline) finishOne(ctx context.Context, h string, t *Task) {
 		}
 		return
 	}
+	if k := p.kinds[t.kind()]; k != nil {
+		p.finishKind(ctx, h, t, k)
+		return
+	}
 	scope := t.Name
 	if t.Buffer != nil {
 		tops := map[string]bool{}
@@ -896,8 +932,14 @@ func (p *Pipeline) ConfirmWaiting(ctx context.Context, paths []string, only stri
 		if t.Status != "done" || t.Emby > 0 || (only != "" && h != only) {
 			continue
 		}
-		folder, err := p.EmbyFolder(t)
-		if err != nil {
+		k := p.kinds[t.kind()]
+		var folder string
+		var err error
+		if k != nil {
+			if folder = k.Folder(t); folder == "" {
+				continue
+			}
+		} else if folder, err = p.EmbyFolder(t); err != nil {
 			continue
 		}
 		if paths != nil {
@@ -909,7 +951,13 @@ func (p *Pipeline) ConfirmWaiting(ctx context.Context, paths []string, only stri
 				continue
 			}
 		}
-		at, warn, msg := p.embyCheck(ctx, h, t)
+		var at int64
+		var warn, msg string
+		if k != nil {
+			at, msg = k.Confirm(ctx, h, t)
+		} else {
+			at, warn, msg = p.embyCheck(ctx, h, t)
+		}
 		if at > 0 {
 			p.Mutate(h, func(cur *Task) bool {
 				cur.Emby = at

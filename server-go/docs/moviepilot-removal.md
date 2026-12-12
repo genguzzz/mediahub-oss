@@ -26,6 +26,7 @@ The two plugins:
 | MP download history (`/history/download`) | `GET /v1/history` from the task records (`tasks`) |
 | Plugin data (`get_data` / `save_data`) | SQLite store (`internal/store`): `tasks`, `subs`, `subs_ended`, `blacklist`, `settings`, `events` |
 | MP scheduler running the plugin's `track` every 5 min | `pipeline.Loop`: a round every 2 min (115 cannot notify) and on every submit / Emby push |
+| Plugin AV / 里番 (`adult.py`: MDC inbox, MDC results, Bangumi identification, follow list, sukebei RSS) | `internal/adult` on the shared pipeline (`pipeline.Kind`); `MDC_URL`, `BANGUMI_TOKEN`, `HENTAI_AUTO`. See the README, AV 与里番 |
 | MP notifications (`_post`) | Task events (`/v1/pipeline/{hash}/events`), 健康检查 rows, `slog` lines (`mod=pipeline` / `subscribe`) |
 | Plugin `/hub/*` routes the Node server proxied (pipeline, 115, qB, OpenList, Emby JSON / images, stats, health, delete) | `internal/server`, `internal/pipeline`, `internal/clients`, `internal/emby`, `internal/images` |
 | Plugin `/retarget` (move a task to another work) | `pipeline.Retarget`, `POST /v1/pipeline/{hash}/retarget` (dry run first, as the app does) |
@@ -51,9 +52,8 @@ Changed: `FLARESOLVERR_URL` has no default any more (it was `http://flaresolverr
 
 These answer 501 with a Chinese message, as before:
 
-- AV ingest (番号 → 115 → MDC scrape) and 里番 ingest (follow list, sukebei RSS, Bangumi identification), `/v1/av/*`, `kind: av|hentai` in `/v1/ingest`.
 - Plugin maintenance routes without an app screen: `/rename_folder`, `/anime/tmdb_renumber`, `/batch`, `/task_meta`, `/override`, `/policy` (the policy is `POLICY` / `settings.policy`).
-- Automatic subtitles (`sub_share`) and online subtitle search / install (`/v1/subs/search|read|files`, `/subtitles/install`).
+- Automatic subtitles (`sub_share`) and subtitle install (`/subtitles/install`; online subtitle search `/v1/subs/search|read|files` is in `internal/subsearch`).
 - The full merged-season / absolute-episode mapping of `_plan` (only `ep_offset` for a mid-season start is used).
 
 ## Tests

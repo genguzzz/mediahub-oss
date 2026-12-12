@@ -13,6 +13,11 @@ import (
 	"github.com/genguzzz/mediahub-oss/server-go/internal/policy"
 )
 
+// WriteStrm writes stub (OpenList path in the library) pointing at remote (a 115 path), refusing internal addresses.
+func (p *Pipeline) WriteStrm(ctx context.Context, stub, remote string) error {
+	return p.writeStrm(ctx, stub, remote)
+}
+
 func (p *Pipeline) writeStrm(ctx context.Context, stub, remote string) error {
 	u, err := p.d.OL.SignURL(ctx, remote, true)
 	if err != nil {

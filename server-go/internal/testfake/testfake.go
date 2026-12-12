@@ -244,6 +244,7 @@ func (w *World) openlist(rw http.ResponseWriter, r *http.Request) {
 		DstDir string   `json:"dst_dir"`
 		Dir    string   `json:"dir"`
 		Names  []string `json:"names"`
+		Name   string   `json:"name"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&b)
 	switch r.URL.Path {
@@ -272,6 +273,16 @@ func (w *World) openlist(rw http.ResponseWriter, r *http.Request) {
 						delete(w.Files, p)
 					}
 				}
+			}
+		}
+		ok(nil)
+	case "/api/fs/rename":
+		src := path.Clean(b.Path)
+		dst := path.Join(path.Dir(src), b.Name)
+		for p, data := range w.Files {
+			if p == src || strings.HasPrefix(p, src+"/") {
+				w.put(dst+strings.TrimPrefix(p, src), data)
+				delete(w.Files, p)
 			}
 		}
 		ok(nil)

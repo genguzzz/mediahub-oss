@@ -5,6 +5,7 @@ package server
 
 import (
 	"context"
+	"github.com/genguzzz/mediahub-oss/server-go/internal/adult"
 	"net/http"
 
 	"github.com/genguzzz/mediahub-oss/server-go/internal/catalog"
@@ -39,6 +40,8 @@ type S struct {
 	Pipe   *pipeline.Pipeline
 	Subs   *subscribe.Manager
 	Online *subsearch.Client // online subtitles (迅雷, 射手网, sub_share)
+	AV     *adult.AV
+	Hentai *adult.Hentai
 }
 
 // Policy: the selection policy (settings.policy merged over the default; POLICY env as the base).
@@ -62,6 +65,8 @@ func Register(ctx context.Context, mux *http.ServeMux, cfg *config.Config, st *s
 	s.Online = subsearch.New(cfg.AssrtToken)
 	s.Search = search.New(search.Deps{Prowlarr: s.Prow, TMDb: s.TMDb, Policy: s.Policy, Have: s.have})
 	s.Pipe = pipeline.New(pipeline.Deps{Cfg: cfg, St: st, Emby: em, OL: s.OL, C115: s.C115, QB: s.QB, Policy: s.Policy})
+	s.AV = adult.NewAV(s.Pipe, s.OL, s.C115, em, cfg.MDCURL)
+	s.Hentai = adult.NewHentai(s.Pipe, s.OL, em, st, cfg.BangumiToken, cfg.FlareSolverrURL, cfg.Proxy115, cfg.CacheDir, cfg.HentaiAuto)
 	s.Subs = subscribe.New(subscribe.Deps{St: st, TMDb: s.TMDb, Search: s.Search, Pipe: s.Pipe, Have: s.have, Every: cfg.SubscribeEvery,
 		Feed:     func(ctx context.Context) ([]indexer.Row, []string) { return indexer.Latest(ctx, s.Prow, true) },
 		RSSEvery: cfg.RSSEvery, Resolve: s.resolveTMDb,
@@ -87,6 +92,7 @@ func Register(ctx context.Context, mux *http.ServeMux, cfg *config.Config, st *s
 	go s.Subs.Loop(ctx)
 	go s.Subs.RSSLoop(ctx)
 	go s.Subs.AutoLoop(ctx)
+	go s.Hentai.Loop(ctx)
 	go em.Listen(ctx, func(ids []string) { s.Pipe.OnEmbyItems(context.Background(), ids) })
 	go s.healthLoop(ctx)
 	return s
