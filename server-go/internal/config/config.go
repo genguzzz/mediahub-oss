@@ -58,6 +58,8 @@ type Config struct {
 
 	Policy string // optional JSON overriding the selection policy
 
+	AssrtToken string // optional: 射手网 (assrt.net) API token for online subtitles; never logged
+
 	SubscribeEvery int // minutes between subscription searches (0 = off)
 }
 
@@ -104,6 +106,7 @@ func Load() (*Config, error) {
 	c.OpenListPublic = strings.TrimRight(env("OPENLIST_PUBLIC", c.OpenListURL), "/")
 	c.EmbyPlayURL = strings.TrimRight(env("EMBY_PLAY_URL", c.EmbyURL), "/")
 	c.BufferMaxGB, _ = strconv.ParseFloat(env("BUFFER_MAX_GB", "20"), 64)
+	c.AssrtToken = strings.TrimSpace(os.Getenv("ASSRT_TOKEN"))
 	c.SubscribeEvery, _ = strconv.Atoi(env("SUBSCRIBE_EVERY_MIN", "240"))
 	for _, s := range strings.Split(os.Getenv("EXCLUDE_INDEXERS"), ",") {
 		if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {

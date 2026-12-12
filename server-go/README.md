@@ -31,6 +31,7 @@ iPhone 影库 / 浏览器 ──HTTPS──▶ mediahub (Go, :8793)
 | `internal/search` | 渐进搜索任务（SSE 推送、翻页、复用、取消） | `hub.py` 渐进搜索 |
 | `internal/pipeline` | 任务、提交、115 跟踪、缓冲、strm、Emby 确认、黑名单、事件 | `pipeline.py`、`hub.py` 任务部分 |
 | `internal/subscribe` | 订阅存储、每集状态、定时搜索 | MP 订阅 + `hub.subscription` |
+| `internal/subsearch` | 在线字幕：迅雷（免密钥）、射手网（可选 `ASSRT_TOKEN`）、sub_share（直接读 GitHub，只收动画）；字幕按时间读成文本 | `subsearch.ts`、`assrt.ts`、`subtitles.ts`、插件 `subs.py` 的查找部分 |
 | `internal/catalog` | 在线源目录与解析播放 | `server/src/catalog/*`、`egress.ts` |
 | `internal/updates`、`internal/images` | Expo OTA、图片代理与缓存 | `updates.ts`、`images.ts` |
 | `internal/web` | 内置 Web 界面、`/emby/*` 反代、Emby 管理接口 `/v1/embyadmin/*` | 新增 |
@@ -43,7 +44,7 @@ iPhone 影库 / 浏览器 ──HTTPS──▶ mediahub (Go, :8793)
 ## 分阶段
 
 1. **本阶段**：App 主要 `/v1` 接口；TMDb 搜索/详情/发现（TMDb 榜单 + Bangumi 每日放送）；渐进资源搜索 + 选片打分；影视入库（115 离线 → strm → Emby 刷新 → 推送确认）、任务列表/事件/重试/取消/删除/黑名单/换资源；订阅（新增、删除、每集状态、定时搜索）；在线源目录；OTA；Web 界面（浏览、播放、Emby 管理、发现、搜索入库、订阅、任务、健康）；Dockerfile。
-2. **下一阶段**：NAS 缓冲的逐个上传、合并季/绝对集号换算的全部细节、自动补字幕（sub_share）、豆瓣榜单、AV（MDC 收件箱）与里番（Bangumi 目录）入库步骤、字幕搜索/安装、AI 助手（`/v1/ai/*`）、UGC（B 站 / YouTube）。这些接口在本阶段返回 501 和中文说明，App 里对应功能显示错误而不是崩溃。
+2. **下一阶段**：NAS 缓冲的逐个上传、合并季/绝对集号换算的全部细节、自动补字幕（sub_share）、豆瓣榜单、AV（MDC 收件箱）与里番（Bangumi 目录）入库步骤、字幕安装（`POST /v1/emby/item/{id}/subtitles/install`；在线字幕搜索 `/v1/subs/search|files|read` 已实现，见 `internal/subsearch`）、AI 助手（`/v1/ai/*`）、UGC（B 站 / YouTube）。这些接口在本阶段返回 501 和中文说明，App 里对应功能显示错误而不是崩溃。
 
 ## 运行
 

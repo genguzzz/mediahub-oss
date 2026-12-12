@@ -17,6 +17,7 @@ import (
 	"github.com/genguzzz/mediahub-oss/server-go/internal/clients"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/emby"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/httpx"
+	"github.com/genguzzz/mediahub-oss/server-go/internal/subsearch"
 )
 
 // Emby routes (server.ts "Emby" + the plugin's /hub/emby/*, /hub/subs/*, /hub/drive/list), answered by calling
@@ -93,9 +94,7 @@ func (s *S) registerEmby(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/subs/file", j(s.subsFile))
 	mux.HandleFunc("GET /v1/drive/list", j(s.driveList))
 
-	mux.HandleFunc("GET /v1/subs/search", notYet("在线字幕搜索"))
-	mux.HandleFunc("GET /v1/subs/read", notYet("读取字幕内容"))
-	mux.HandleFunc("GET /v1/subs/files", notYet("射手网字幕包"))
+	s.registerOnlineSubs(mux)
 	mux.HandleFunc("POST /v1/emby/item/{id}/subtitles/install", notYet("安装字幕"))
 }
 
@@ -1089,9 +1088,9 @@ func (s *S) subsFile(w http.ResponseWriter, r *http.Request) (any, error) {
 	if p == "" || runeLen(p) > 2000 {
 		return nil, httpx.BadRequest("")
 	}
-	if !strings.HasPrefix(p, "/") {
-		// online sources (assrt:… / xunlei:…) come from /v1/subs/search, not ported yet
-		return nil, httpx.Errf(501, "在线字幕：Go 版服务端还没实现（第二阶段）")
+	if subsearch.IsOnline(p) {
+		// an online file (/v1/subs/search → /v1/subs/files): the players load it like a file beside the video
+		return s.onlineSubFile(w, r, p)
 	}
 	inside := strings.HasPrefix(p, s.Cfg.MediaRoot+"/") || strings.HasPrefix(p, s.Cfg.LibOLRoot+"/")
 	if !inside || strings.Contains(p, "..") || !isSubtitle(p) {
