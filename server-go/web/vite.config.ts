@@ -9,6 +9,7 @@ const api = process.env.MEDIAHUB_API || 'http://localhost:8793'
 export default defineConfig({
   plugins: [vue()],
   base: '/',
+  worker: { format: 'es' }, // JASSUB's subtitle worker is a module worker
   server: { proxy: { '/v1': { target: api, changeOrigin: true }, '/emby': { target: api, changeOrigin: true } } },
   build: {
     outDir: 'dist',

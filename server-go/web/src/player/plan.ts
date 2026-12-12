@@ -1,0 +1,70 @@
+/**
+ * What this browser can play natively, and the Emby HLS request when it can't.
+ *
+ * Direct play is the default: the <video> element follows the gateway's 307 once and then reads the 115
+ * CDN itself (Range requests, no server in the path). HLS makes Emby's ffmpeg read the whole file from 115
+ * and restart on far seeks, so it is used only when needed, and as narrowly as possible:
+ *   - audio the browser can't decode (AC3/EAC3/DTS/TrueHD…) or a non-default audio track → copy video,
+ *     transcode audio only;
+ *   - video it can't decode, or an image subtitle (PGS/DVD) to burn in → full transcode to H.264.
+ */
+export interface Stream { Type: string; Index: number; Codec?: string; Language?: string; DisplayTitle?: string; Title?: string; IsDefault?: boolean; IsExternal?: boolean; DeliveryUrl?: string; Width?: number; Height?: number; Channels?: number }
+export interface Source { Id: string; Name?: string; Container?: string; Size?: number; MediaStreams?: Stream[]; DefaultAudioStreamIndex?: number; DefaultSubtitleStreamIndex?: number }
+
+export type Route = { kind: 'direct' } | { kind: 'hls'; videoCopy: boolean; audioIndex?: number; burnSub?: number; why: string }
+
+const CONTAINER: Record<string, string> = { mkv: 'video/x-matroska', matroska: 'video/x-matroska', webm: 'video/webm', mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/mp4' }
+const VIDEO: Record<string, string> = { h264: 'avc1.640028', avc: 'avc1.640028', hevc: 'hvc1.1.6.L120.90', h265: 'hvc1.1.6.L120.90', av1: 'av01.0.08M.08', vp9: 'vp09.00.40.08', vp8: 'vp8' }
+const AUDIO: Record<string, string> = { aac: 'audio/mp4; codecs="mp4a.40.2"', mp3: 'audio/mpeg', flac: 'audio/flac', opus: 'audio/webm; codecs="opus"', vorbis: 'audio/webm; codecs="vorbis"', alac: 'audio/mp4; codecs="alac"', ac3: 'audio/mp4; codecs="ac-3"', eac3: 'audio/mp4; codecs="ec-3"', pcm_s16le: 'audio/wav', pcm_s24le: 'audio/wav' }
+export const TEXT_SUBS = new Set(['ass', 'ssa', 'srt', 'subrip', 'vtt', 'webvtt', 'mov_text', 'text', 'smi'])
+
+const probe = document.createElement('video')
+const can = (type: string) => probe.canPlayType(type) !== ''
+const lc = (s?: string) => String(s || '').toLowerCase()
+
+export const streams = (s: Source, type: string) => (s.MediaStreams || []).filter(m => m.Type === type)
+export const defaultAudio = (s: Source) => {
+  const a = streams(s, 'Audio')
+  return a.find(m => m.Index === s.DefaultAudioStreamIndex) || a.find(m => m.IsDefault) || a[0]
+}
+
+export function videoOk(s: Source) {
+  const v = streams(s, 'Video')[0]
+  const box = CONTAINER[lc(s.Container).split(',')[0]]
+  if (!box || !can(box)) return false
+  if (!v) return true
+  const codec = VIDEO[lc(v.Codec)]
+  return !!codec && can(`${box === 'video/x-matroska' ? 'video/mp4' : box}; codecs="${codec}"`)
+}
+export const audioOk = (a?: Stream) => !a || (!!AUDIO[lc(a.Codec)] && can(AUDIO[lc(a.Codec)]))
+
+/** The route for this source, audio track and burned-in subtitle (image subtitles only). */
+export function route(s: Source, audioIndex?: number, burnSub?: number): Route {
+  const def = defaultAudio(s)
+  const audio = audioIndex == null ? def : streams(s, 'Audio').find(m => m.Index === audioIndex)
+  const vOk = videoOk(s)
+  if (burnSub != null) return { kind: 'hls', videoCopy: false, audioIndex: audio?.Index, burnSub, why: '烧录图形字幕' }
+  if (!vOk) return { kind: 'hls', videoCopy: false, audioIndex: audio?.Index, why: '浏览器不支持该视频格式' }
+  if (!audioOk(audio)) return { kind: 'hls', videoCopy: true, audioIndex: audio?.Index, why: `浏览器不能解码 ${audio?.Codec?.toUpperCase()} 音频` }
+  if (audio && def && audio.Index !== def.Index) return { kind: 'hls', videoCopy: true, audioIndex: audio.Index, why: '切换音轨' }
+  return { kind: 'direct' }
+}
+
+/** Emby master playlist for an HLS route. fMP4 segments: HEVC copy works in hls.js and Safari. */
+export function hlsPath(itemId: string, s: Source, r: Extract<Route, { kind: 'hls' }>, session: string, device: string) {
+  const v = lc(streams(s, 'Video')[0]?.Codec)
+  const q = new URLSearchParams({
+    MediaSourceId: s.Id, PlaySessionId: session, DeviceId: device,
+    VideoCodec: r.videoCopy ? `${v === 'h265' ? 'hevc' : v},h264` : 'h264', AllowVideoStreamCopy: String(r.videoCopy),
+    AudioCodec: 'aac', AllowAudioStreamCopy: 'false', TranscodingMaxAudioChannels: '2', AudioBitrate: '256000',
+    SegmentContainer: 'mp4', MaxStreamingBitrate: '200000000', BreakOnNonKeyFrames: 'True',
+  })
+  if (!r.videoCopy) q.set('VideoBitrate', '16000000')
+  if (r.audioIndex != null) q.set('AudioStreamIndex', String(r.audioIndex))
+  if (r.burnSub != null) { q.set('SubtitleStreamIndex', String(r.burnSub)); q.set('SubtitleMethod', 'Encode') }
+  return `/emby/Videos/${itemId}/master.m3u8?${q}`
+}
+
+export function streamLabel(m: Stream) {
+  return m.DisplayTitle || m.Title || [m.Language, m.Codec?.toUpperCase()].filter(Boolean).join(' ') || `#${m.Index}`
+}

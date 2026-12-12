@@ -66,7 +66,15 @@ web/src/
 
 **Navigation.** On PC the header shows 首页 / 媒体库 / 发现 / 订阅 and a 更多 menu. Below 900 px those four are a bottom tab bar, and the other pages are in a menu sheet behind the menu button at the top right (`NavDrawer`). Both menus use the same grouped list in `App.vue`.
 
-**Player.** `#/play/{id}` is full-bleed: the video fills the window, the top bar (title, version, transcode switch, next episode, stream details) floats over it and fades out with the cursor after about 3 s of stillness while playing.
+**Player.** `#/play/{id}` (`views/Player.vue` + `player/`) has its own controls in a Netflix layout drawn with the project tokens: title on top; a full-width progress bar (hover time, remaining time) and one control row at the bottom (play, ±10 s, volume, next episode, 音频和字幕, speed, 画面/版本/播放方式, PiP, fullscreen). Everything fades after 3 s of stillness while playing. Touch: tap shows the controls, double tap on a side seeks ±10 s, holding plays at 2×. Keys: space/K, ←/→, ↑/↓, F, M, [ ].
+
+How it plays, and why (measured against a 115 strm library):
+
+- **Direct play first** (`player/plan.ts`). The `<video>` element asks `/emby/Videos/{id}/stream`; the proxy forwards it to `EMBY_PLAY_URL`, the go-emby2openlist gateway answers 307 to the 115 CDN, and the browser then reads the CDN itself with Range requests (no server in the byte path; the CDN link is bound to the browser's User-Agent, which the proxy forwards). Chromium-based browsers play MKV with H.264/HEVC natively. The CDN sends no CORS headers, so JS demuxers (libmedia, mpegts.js) cannot read it; that is why the player stays on the native element.
+- **Seeks are coalesced on the element** (`player/seek.ts`): every `currentTime` write within 250 ms collapses into one, so a drag or repeated arrow keys cost one CDN request instead of dozens (a single seek is ~6 Range requests from the browser already). The progress bar shows the target until the element reports it, so the playhead does not jump back.
+- **HLS only when needed, as narrow as possible**: audio the browser cannot decode (AC3, EAC3, DTS, TrueHD) or a non-default audio track → Emby copies the video and transcodes only the audio (fMP4 segments, hls.js); undecodable video or an image subtitle (PGS/DVD) → full H.264 transcode with the subtitle burned in. Emby's ffmpeg reads the file from 115, so the first segment takes 15–35 s.
+- **Subtitles** are drawn by the player, not the browser: text tracks as `Stream.vtt` cues in an overlay that lifts above the controls; ASS/SSA with their styling through JASSUB (libass WASM, lazy, 2 MB) with the MKV's embedded fonts (Emby attachments) and a system CJK font via the Local Font Access API (asked on the first ASS pick; without it, VTT). Only external tracks are picked automatically: an embedded track makes Emby read the whole file from 115 (30–60 s the first time, cached after).
+- No silent retries: a failed direct play (for example an expired CDN link after a long pause) shows 重试 / 改用 Emby 转码.
 
 ## Pages (`web/src/views/*.vue`, hash router in `web/src/router.ts`)
 
@@ -77,7 +85,7 @@ web/src/
 | 人物 | `#/person/{id}` | `/v1/tmdb/person/{id}` |
 | 仪表盘 | `#/dashboard` | `/v1/emby/played?kind=resume`, `/v1/emby/latest`, `/v1/stats`, `/v1/overview` + `/v1/pipeline`, `/v1/embyadmin/sessions`, `/v1/health` (each card loads and fails on its own; tasks and sessions refresh every 30 s) |
 | 媒体库 | `#/library[/{viewId}]?sort&q&start`, `#/item/{id}` | `/v1/emby/views` (`adult` views hidden unless enabled), `/v1/emby/items` (paged 48), `/v1/emby/item/{id}`. The buttons 刷新元数据 / 识别 use `/v1/embyadmin/items/...`. 删除 calls `/v1/emby/item/{id}/delete` as a dry run, shows the plan, asks for confirmation, then deletes |
-| 播放 | `#/play/{id}` | `/v1/embyadmin/play/{id}`, then a direct stream through `/emby/Videos/{id}/stream?static=true&MediaSourceId=`. The fallback is 转码播放 through `/emby/Videos/{id}/master.m3u8` (native HLS or hls.js). Subtitles come from `/emby/Videos/{id}/{msid}/Subtitles/{i}[/{startTicks}]/Stream.vtt`, progress goes to `/v1/embyadmin/playing`, and the next episode is found through `/v1/emby/item/{seriesId}` |
+| 播放 | `#/play/{id}` | `/v1/embyadmin/play/{id}` (item and PlaybackInfo fetched in parallel), then `/emby/Videos/{id}/stream?static=true&MediaSourceId=` or `/emby/Videos/{id}/master.m3u8` (see Player above). Subtitles `/emby/Videos/{id}/{msid}/Subtitles/{i}/Stream.{vtt,ass}`, fonts `/emby/Videos/{id}/{msid}/Attachments/{i}/Stream`, progress `/v1/embyadmin/playing`, next episode through `/v1/emby/item/{seriesId}` |
 | 探索 | `#/explore?type&genre&network&sort` | `/v1/tmdb/discover` (infinite scroll) |
 | 推荐 | `#/discover`, `#/discover/{id}` | `/v1/discover`, `/v1/discover/{id}?page=`. Douban items without a TMDb id resolve through `/v1/media/resolve` |
 | 作品页 | `#/media/{type}/{id}` | `/v1/media/{type}/{id}`, `/…/related`. 订阅 → `POST /v1/subscriptions`. 自动入库 → `POST /v1/ingest/auto`, polled through `/v1/ingest/auto/{job}` |

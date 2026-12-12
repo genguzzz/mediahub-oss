@@ -1,207 +1,426 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArrowLeft, SkipForward, Repeat2, Keyboard } from 'lucide-vue-next'
+import {
+  ArrowLeft, Play, Pause, RotateCcw, RotateCw, Volume2, Volume1, VolumeX, Maximize, Minimize, PictureInPicture2,
+  Captions, Gauge, SlidersHorizontal, SkipForward, Check, LoaderCircle,
+} from 'lucide-vue-next'
 import type HlsType from 'hls.js'
-import Loading from '../components/ui/Loading.vue'
-import ErrorBox from '../components/ui/ErrorBox.vue'
-import Select from '../components/ui/Select.vue'
+import type JASSUBType from 'jassub'
 import { api, post, getToken, errText } from '../api'
 import { apiUrl, mediaUrl } from '../native'
-import { size, ticks } from '../fmt'
+import { size } from '../fmt'
+import { coalesceSeeks, realTime } from '../player/seek'
+import { route as pickRoute, hlsPath, streams, defaultAudio, streamLabel, TEXT_SUBS, type Route, type Source, type Stream } from '../player/plan'
+import { assSupported, pickCjkFont, renderAss } from '../player/ass'
 
 /**
- * Player: /v1/embyadmin/play/{id} (PlaybackInfo + resume) → direct stream through /emby (the gateway may
- * answer 302 to the CDN) or Emby HLS transcoding (native HLS or hls.js). Text subtitles as VTT tracks.
- * Progress goes to /v1/embyadmin/playing as the app's Emby user.
+ * Player. /v1/embyadmin/play/{id} → direct play when the browser can decode the file (the <video> follows the
+ * gateway's 307 once and reads the 115 CDN itself), else Emby HLS as narrow as possible (player/plan.ts).
+ * Seeks are coalesced on the element (player/seek.ts) so a drag is one CDN request, not dozens.
+ * Controls are ours (Netflix layout, project tokens); subtitles are drawn by us (VTT) or JASSUB (ASS).
  */
 const props = defineProps<{ id: string }>()
 const router = useRouter()
-const TEXT_SUBS = new Set(['srt', 'subrip', 'ass', 'ssa', 'vtt', 'webvtt', 'mov_text', 'text', 'smi'])
 const DEVICE_ID = (() => {
   let d = localStorage.getItem('mh_device')
   if (!d) { d = 'web-' + Math.random().toString(36).slice(2, 12); localStorage.setItem('mh_device', d) }
   return d
 })()
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3]
+const SUB_SIZES: Record<number, string> = { 0.8: '小', 1: '中', 1.25: '大', 1.5: '特大' }
+const IMAGE_SUBS = new Set(['pgssub', 'pgs', 'dvdsub', 'dvbsub', 'hdmv_pgs_subtitle'])
 
+const root = ref<HTMLElement>()
 const video = ref<HTMLVideoElement>()
-// Chrome (top bar, cursor) fades out after a few seconds of stillness while playing; any movement brings it back.
+const info = ref<any>(null)
+const err = ref('')
+const fatal = ref('')
+const resumeAsk = ref(0)
+const nextId = ref('')
+const srcIdx = ref(0)
+const audioIdx = ref<number | null>(null)
+const subIdx = ref<number | null>(null) // Emby stream index, null = off
+const forceTranscode = ref(false)
+const plan = ref<Route>({ kind: 'direct' })
+const vttUrl = ref('')
+const subBusy = ref('')
+const subNote = ref('')
+const subSize = ref(Number(localStorage.getItem('mh_sub_size')) || 1)
+const cueHtml = ref<string[]>([])
+const fit = ref<'contain' | 'cover'>('contain')
+
+// playback state mirrored from the element
+const playing = ref(false)
+const waiting = ref(true)
+const cur = ref(0)
+const dur = ref(0)
+const buffered = ref(0)
+const volume = ref(Number(localStorage.getItem('mh_volume') ?? 1))
+const muted = ref(false)
+const rate = ref(1)
+const full = ref(false)
+const pipOk = typeof document !== 'undefined' && 'pictureInPictureEnabled' in document && (document as any).pictureInPictureEnabled
+
+// chrome visibility
 const idle = ref(false)
+const panel = ref<'' | 'subs' | 'speed' | 'more'>('')
+const scrub = ref<number | null>(null)
+// Where a seek is going: the bar shows it from the click until the element reports that time, so the
+// playhead never falls back to the old position while the (coalesced) seek is in flight.
+const target = ref<number | null>(null)
+const hoverX = ref<number | null>(null)
+const flash = ref<{ key: number; text: string; icon?: 'play' | 'pause' } | null>(null)
+const upNext = ref(0)
+
+let hls: HlsType | null = null
+let ass: JASSUBType | null = null
+let cjk: { name: string; data: Uint8Array } | null | undefined
+let undoSeek: (() => void) | null = null
+let hlsSession = ''
+let started = false
+let alive = true
+let reportTimer = 0
 let idleTimer = 0
+let flashTimer = 0
+let upNextTimer = 0
+let seekAcc = 0
+let seekAccTimer = 0
+
+const it = computed(() => info.value?.item || {})
+const sources = computed<Source[]>(() => info.value?.sources || [])
+const src = computed<Source>(() => sources.value[srcIdx.value] || ({ Id: '' } as Source))
+const audios = computed(() => streams(src.value, 'Audio'))
+const subtitles = computed(() => streams(src.value, 'Subtitle'))
+const curAudio = computed(() => audioIdx.value ?? defaultAudio(src.value)?.Index ?? null)
+const title = computed(() => it.value.type === 'Episode' ? it.value.series || '' : it.value.name || '')
+const subtitle = computed(() => it.value.type === 'Episode' ? `第 ${it.value.season ?? '?'} 季 第 ${it.value.episode ?? '?'} 集  ${it.value.name || ''}` : it.value.year ? String(it.value.year) : '')
+const shown = computed(() => !idle.value || !playing.value || !!panel.value || scrub.value != null || !!resumeAsk.value)
+const shownTime = computed(() => scrub.value ?? target.value ?? cur.value)
+const describe = computed(() => {
+  const v = streams(src.value, 'Video')[0]
+  const a = audios.value.find(x => x.Index === curAudio.value)
+  return [src.value.Container?.toUpperCase(), v && `${v.Codec?.toUpperCase()} ${v.Height ? v.Height + 'p' : ''}`, a && `${a.Codec?.toUpperCase()} ${a.Channels || ''}ch`, src.value.Size && size(src.value.Size)].filter(Boolean).join(' · ')
+})
+const routeText = computed(() => plan.value.kind === 'direct' ? '直接播放（从 115 直连读取）' : `Emby 转码：${plan.value.why}${plan.value.videoCopy ? '（画面不转码）' : ''}`)
+
+const fmt = (s: number) => {
+  if (!isFinite(s) || s < 0) s = 0
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = Math.floor(s % 60)
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`
+}
+
+// ---------- chrome ----------
 function poke() {
   idle.value = false
   clearTimeout(idleTimer)
-  idleTimer = window.setTimeout(() => { idle.value = !!video.value && !video.value.paused }, 2800)
+  idleTimer = window.setTimeout(() => { idle.value = true }, 3000)
 }
-const info = ref<any>(null)
-const err = ref('')
-const notice = ref<null | { text: string; transcode: boolean; direct: boolean }>(null)
-const resumeAsk = ref(0)
-const srcIdx = ref(0)
-const mode = ref<'direct' | 'hls'>('direct')
-const fatal = ref('')
-const nextId = ref('')
-const subs = ref<{ label: string; lang: string; src: string; def: boolean }[]>([])
-let hlsActive = false
-let offset = 0 // HLS starts at StartTimeTicks, so currentTime is relative to it
-let hls: HlsType | null = null
-let alive = true
-let started = false
-let reportTimer: number | undefined
-let playSession = ''
-let resumeChoice = 0
+function showFlash(text: string, icon?: 'play' | 'pause') {
+  flash.value = { key: Date.now(), text, icon }
+  clearTimeout(flashTimer)
+  flashTimer = window.setTimeout(() => { flash.value = null }, 650)
+}
+const togglePanel = (p: typeof panel.value) => { panel.value = panel.value === p ? '' : p; poke() }
 
-const it = computed(() => info.value?.item || {})
-const sources = computed<any[]>(() => info.value?.sources || [])
-const src = computed(() => sources.value[srcIdx.value] || {})
-const title = computed(() => (it.value.type === 'Episode' ? `${it.value.series} S${it.value.season ?? '?'}E${it.value.episode ?? '?'} ${it.value.name}` : `${it.value.name || ''}${it.value.year ? ` (${it.value.year})` : ''}`))
-const describe = computed(() => {
-  const ms = src.value.MediaStreams || []
-  const v = ms.find((s: any) => s.Type === 'Video')
-  const a = ms.find((s: any) => s.Type === 'Audio')
-  return [mode.value === 'direct' ? '直接播放' : '转码播放', src.value.Container, v && `${v.Codec} ${v.Width || ''}x${v.Height || ''}`, a && `${a.Codec} ${a.Channels || ''}ch`, src.value.Size && size(src.value.Size)].filter(Boolean).join(' · ')
-})
-const pos = () => offset + (video.value?.currentTime || 0)
-const posTicks = () => Math.round(pos() * 1e7)
-
+// ---------- progress reporting (as the app's Emby user) ----------
 function report(event: string) {
-  if (!info.value?.report || !video.value) return
-  const body = { event, itemId: it.value.id, mediaSourceId: src.value.Id, positionTicks: posTicks(), paused: video.value.paused, playSession }
+  const v = video.value
+  if (!info.value?.report || !v) return
+  const body = { event, itemId: it.value.id, mediaSourceId: src.value.Id, positionTicks: Math.round(v.currentTime * 1e7), paused: v.paused, playSession: info.value.playSession || '' }
   if (event === 'stop') {
-    fetch(apiUrl('/v1/embyadmin/playing'), { method: 'POST', keepalive: true, headers: { authorization: `Bearer ${getToken()}`, 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {})
+    fetch(apiUrl('/v1/embyadmin/playing'), { method: 'POST', keepalive: true, headers: { authorization: `Bearer ${getToken()}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      .catch(e => console.warn('stop report failed', errText(e)))
     return
   }
   post('/v1/embyadmin/playing', body).catch(e => console.warn('progress report failed', errText(e)))
 }
 
+// ---------- loading a route ----------
+function stopHls() {
+  if (hls) { hls.destroy(); hls = null }
+  if (hlsSession) {
+    fetch(apiUrl(`/emby/Videos/ActiveEncodings?DeviceId=${DEVICE_ID}&PlaySessionId=${encodeURIComponent(hlsSession)}`), { method: 'DELETE', keepalive: true, headers: { authorization: `Bearer ${getToken()}` } })
+      .catch(e => console.warn('stop transcode failed', errText(e)))
+    hlsSession = ''
+  }
+}
 function teardown() {
   const v = video.value
   if (started) report('stop')
   started = false
   clearInterval(reportTimer)
-  if (hls) { hls.destroy(); hls = null }
-  if (hlsActive && playSession) {
-    hlsActive = false
-    fetch(apiUrl(`/emby/Videos/ActiveEncodings?DeviceId=${DEVICE_ID}&PlaySessionId=${encodeURIComponent(playSession)}`), { method: 'DELETE', keepalive: true, headers: { authorization: `Bearer ${getToken()}` } }).catch(() => {})
-  }
-  subs.value = []
-  if (v) { v.onloadedmetadata = null; v.removeAttribute('src'); v.load() }
+  stopHls()
+  if (v) { v.removeAttribute('src'); v.load() }
 }
 
-function buildSubs(startTicks: number) {
-  const list = (src.value.MediaStreams || []).filter((s: any) => s.Type === 'Subtitle' && TEXT_SUBS.has(String(s.Codec || '').toLowerCase()))
-  subs.value = list.map((s: any) => ({
-    label: s.DisplayTitle || s.Title || s.Language || `字幕 ${s.Index}`,
-    lang: s.Language || 'und',
-    src: mediaUrl(`/emby/Videos/${it.value.id}/${src.value.Id}/Subtitles/${s.Index}${startTicks ? `/${startTicks}` : ''}/Stream.vtt`),
-    def: s.Index === src.value.DefaultSubtitleStreamIndex,
-  }))
-}
-
-async function start(m: 'direct' | 'hls', at = 0) {
+async function load(at: number) {
   teardown()
   const v = video.value!
-  mode.value = m
-  notice.value = null
   fatal.value = ''
-  if (m === 'direct') {
-    offset = 0
-    buildSubs(0)
-    v.src = mediaUrl(`/emby/Videos/${it.value.id}/stream?static=true&MediaSourceId=${encodeURIComponent(src.value.Id)}`)
-    v.onloadedmetadata = () => { if (at > 0) v.currentTime = at }
+  waiting.value = true
+  target.value = null
+  const s = src.value
+  const sub = subtitles.value.find(m => m.Index === subIdx.value)
+  const burn = sub && IMAGE_SUBS.has(String(sub.Codec).toLowerCase()) ? sub.Index : undefined
+  const r = forceTranscode.value ? { kind: 'hls' as const, videoCopy: false, audioIndex: curAudio.value ?? undefined, burnSub: burn, why: '手动选择转码' } : pickRoute(s, audioIdx.value ?? undefined, burn)
+  plan.value = r
+  if (r.kind === 'direct') {
+    v.src = mediaUrl(`/emby/Videos/${it.value.id}/stream?static=true&MediaSourceId=${encodeURIComponent(s.Id)}`)
+    if (at > 0) v.addEventListener('loadedmetadata', () => { v.currentTime = at }, { once: true })
   } else {
-    hlsActive = true
-    offset = at
-    const startTicks = Math.round(at * 1e7)
-    playSession = playSession || `web${Date.now()}`
-    const q = new URLSearchParams({
-      MediaSourceId: src.value.Id, PlaySessionId: playSession, DeviceId: DEVICE_ID, VideoCodec: 'h264', AudioCodec: 'aac,mp3',
-      MaxStreamingBitrate: '20000000', VideoBitrate: '16000000', AudioBitrate: '192000', TranscodingMaxAudioChannels: '2', SegmentContainer: 'ts',
-      MinSegments: '1', BreakOnNonKeyFrames: 'True', StartTimeTicks: String(startTicks),
-    })
-    const path = `/emby/Videos/${it.value.id}/master.m3u8?${q}`
-    buildSubs(startTicks)
-    // Go signs local sub-playlists and segments for native HLS too.
-    const nativeHls = v.canPlayType('application/vnd.apple.mpegurl') !== ''
+    hlsSession = `web${Date.now()}`
+    const path = mediaUrl(hlsPath(it.value.id, s, r, hlsSession, DEVICE_ID))
     let Hls: typeof HlsType | null = null
-    if (!nativeHls) {
-      try { Hls = (await import('hls.js')).default } catch (e) { fatal.value = `未能加载播放组件：${errText(e)}`; return }
-    }
-    if (Hls && Hls.isSupported()) {
-      if (!alive) return
-      hls = new Hls()
-      hls.on(Hls.Events.ERROR, (_e, d) => { if (d.fatal) { fatal.value = `转码播放出错：${d.details}`; hls?.destroy(); hls = null } })
-      hls.loadSource(mediaUrl(path))
+    try { Hls = (await import('hls.js')).default } catch (e) { fatal.value = `未能加载播放组件：${errText(e)}`; return }
+    if (!alive) return
+    if (Hls.isSupported()) {
+      hls = new Hls({ startPosition: at, maxBufferLength: 30, backBufferLength: 30 })
+      hls.on(Hls.Events.ERROR, (_e, d) => {
+        if (!d.fatal) return
+        console.warn('hls fatal', d.details)
+        fatal.value = `转码播放出错（${d.details}）`
+        stopHls()
+      })
+      hls.loadSource(path)
       hls.attachMedia(v)
-    } else if (nativeHls) {
-      v.src = mediaUrl(path)
-    } else { fatal.value = '这个浏览器不支持 HLS 播放'; return }
+    } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
+      v.src = path
+      if (at > 0) v.addEventListener('loadedmetadata', () => { v.currentTime = at }, { once: true })
+    } else { fatal.value = '这个浏览器不支持转码播放（HLS）'; return }
   }
-  v.play().catch(() => { /* autoplay blocked: the user presses play */ })
+  v.playbackRate = rate.value
+  v.play().catch(e => { if (e.name !== 'AbortError') console.info('autoplay blocked:', e.name) })
 }
-
-function directLikely(v: HTMLVideoElement, s: any) {
-  const ms = s.MediaStreams || []
-  const vs = ms.find((x: any) => x.Type === 'Video')
-  const as = ms.find((x: any) => x.Type === 'Audio')
-  const cont = String(s.Container || '').toLowerCase()
-  const mime = cont.includes('webm') ? 'video/webm' : cont.includes('mp4') || cont.includes('mov') || cont.includes('m4v') ? 'video/mp4' : null
-  if (!mime) return false // mkv, avi, ts: transcoding is the safe default
-  const vc = ({ h264: 'avc1.640028', hevc: 'hvc1.1.6.L120.90', h265: 'hvc1.1.6.L120.90', av1: 'av01.0.08M.08', vp9: 'vp09.00.40.08' } as Record<string, string>)[String(vs?.Codec || '').toLowerCase()]
-  const ac = ({ aac: 'mp4a.40.2', mp3: 'mp4a.69', opus: 'opus', flac: 'flac', ac3: 'ac-3', eac3: 'ec-3' } as Record<string, string>)[String(as?.Codec || '').toLowerCase()]
-  if (vs && !vc) return false
-  const codecs = [vc, as ? ac || 'unknown' : null].filter(Boolean).join(', ')
-  return v.canPlayType(`${mime}; codecs="${codecs}"`) !== ''
-}
+const reload = () => load(video.value?.currentTime || 0)
 
 function begin(at: number) {
   resumeAsk.value = 0
-  resumeChoice = at
-  if (directLikely(video.value!, src.value)) start('direct', at)
-  else notice.value = { text: `该文件（${src.value.Container || '未知格式'}）浏览器多半不能直接播放，建议转码播放。`, transcode: true, direct: true }
+  load(at)
 }
-const switchMode = () => start(mode.value === 'direct' ? 'hls' : 'direct', pos() || resumeChoice)
-const changeSource = (i: number) => { const at = pos(); teardown(); srcIdx.value = i; start(mode.value, at) }
 
-function onError() {
-  const v = video.value
-  if (!v || (!v.getAttribute('src') && !hls)) return
-  if (mode.value === 'direct') notice.value = { text: '这个浏览器无法直接播放该文件（常见于 MKV 或 HEVC）。可以让 Emby 转码后播放。', transcode: true, direct: false }
+// ---------- subtitles ----------
+function clearSubs() {
+  if (ass) { ass.destroy(); ass = null }
+  vttUrl.value = ''
+  cueHtml.value = []
+  subNote.value = ''
+}
+const subPath = (m: Stream, ext: string) => mediaUrl(`/emby/Videos/${it.value.id}/${src.value.Id}/Subtitles/${m.Index}/Stream.${ext}`)
+
+async function chooseSub(index: number | null) {
+  const prev = subIdx.value
+  subIdx.value = index
+  clearSubs()
+  const m = subtitles.value.find(x => x.Index === index)
+  const wasBurn = prev != null && IMAGE_SUBS.has(String(subtitles.value.find(x => x.Index === prev)?.Codec).toLowerCase())
+  if (!m) { if (wasBurn) reload(); return }
+  const codec = String(m.Codec || '').toLowerCase()
+  if (IMAGE_SUBS.has(codec)) { reload(); return } // burned in by Emby
+  if (wasBurn) reload()
+  if (!TEXT_SUBS.has(codec)) { subNote.value = '这种字幕格式不能在网页里显示'; return }
+  const slow = m.IsExternal ? '' : '正在从视频中提取字幕，首次需要 30–60 秒'
+  if ((codec === 'ass' || codec === 'ssa') && assSupported()) {
+    if (cjk === undefined) cjk = await pickCjkFont() // first time: the browser asks for font access (this is a click)
+    if (cjk) {
+      subBusy.value = slow || '正在加载字幕'
+      try {
+        const fonts = streams(src.value, 'Attachment').filter(a => a.DeliveryUrl).map(a => mediaUrl('/emby' + a.DeliveryUrl!.replace(/[?&]api_key=[^&]*/i, '')))
+        const inst = await renderAss(video.value!, subPath(m, 'ass'), fonts, cjk)
+        if (subIdx.value !== index) { inst.destroy(); return }
+        ass = inst
+      } catch (e) { console.warn('ASS render failed, using text', e); subNote.value = '特效字幕加载失败，按纯文本显示'; vttUrl.value = subPath(m, 'vtt') }
+      finally { subBusy.value = '' }
+      return
+    }
+    subNote.value = '没有字体权限，特效字幕按纯文本显示'
+  }
+  subBusy.value = slow
+  vttUrl.value = subPath(m, 'vtt')
+}
+function onTrackLoad(e: Event) {
+  subBusy.value = ''
+  const t = (e.target as HTMLTrackElement).track
+  t.mode = 'hidden'
+  t.oncuechange = () => {
+    const out: string[] = []
+    for (const c of Array.from(t.activeCues || [])) {
+      const box = document.createElement('div')
+      box.appendChild((c as VTTCue).getCueAsHTML())
+      out.push(box.innerHTML)
+    }
+    cueHtml.value = out
+  }
+}
+function onTrackError() { subBusy.value = ''; subNote.value = '未能加载字幕'; vttUrl.value = '' }
+function pickDefaultSub() {
+  // Only external tracks automatically: an embedded track makes Emby read the whole file from 115.
+  const ext = subtitles.value.filter(m => m.IsExternal && TEXT_SUBS.has(String(m.Codec).toLowerCase()))
+  const zh = ext.find(m => /^(chi|zho|chs|cht|zh)/i.test(m.Language || '') || /中|简|繁/.test(m.DisplayTitle || ''))
+  const def = ext.find(m => m.Index === src.value.DefaultSubtitleStreamIndex) || zh
+  if (def) chooseSub(def.Index)
+}
+
+// ---------- controls ----------
+const v = () => video.value!
+function togglePlay() {
+  if (!video.value || resumeAsk.value) return
+  if (v().paused) { v().play().catch(e => console.info('play:', e.name)); showFlash('', 'play') }
+  else { v().pause(); showFlash('', 'pause') }
+}
+function seekTo(t: number) {
+  if (!dur.value) return
+  t = Math.min(Math.max(0, t), dur.value - 1)
+  target.value = t
+  cur.value = t
+  v().currentTime = t
+}
+function seekBy(d: number) {
+  if (!dur.value) return
+  seekTo((target.value ?? v().currentTime) + d)
+  seekAcc += d
+  clearTimeout(seekAccTimer)
+  seekAccTimer = window.setTimeout(() => { seekAcc = 0 }, 800)
+  showFlash(`${seekAcc > 0 ? '+' : ''}${seekAcc} 秒`)
+  poke()
+}
+function setVolume(x: number) {
+  const el = v()
+  el.volume = Math.min(1, Math.max(0, x))
+  el.muted = el.volume === 0
+}
+const toggleMute = () => { v().muted = !v().muted; if (!v().muted && v().volume === 0) v().volume = 0.5 }
+function setRate(r: number) { rate.value = r; v().playbackRate = r; panel.value = '' }
+async function toggleFull() {
+  if (document.fullscreenElement) await document.exitFullscreen()
+  else if (root.value?.requestFullscreen) await root.value.requestFullscreen().catch(e => console.warn('fullscreen', e))
+  else (v() as any).webkitEnterFullscreen?.()
+}
+async function togglePip() {
+  try { document.pictureInPictureElement ? await document.exitPictureInPicture() : await v().requestPictureInPicture() } catch (e) { console.warn('pip', e) }
+}
+function chooseAudio(i: number) { if (i === curAudio.value) return; audioIdx.value = i; panel.value = ''; reload() }
+function chooseSource(i: number) { if (i === srcIdx.value) return; srcIdx.value = i; audioIdx.value = null; clearSubs(); subIdx.value = null; panel.value = ''; reload() }
+function setTranscode(on: boolean) { if (forceTranscode.value === on) return; forceTranscode.value = on; panel.value = ''; reload() }
+function setSubSize(x: number) { subSize.value = x; localStorage.setItem('mh_sub_size', String(x)) }
+
+// progress bar: the bar follows the pointer; the seek happens on release (and is coalesced anyway)
+const bar = ref<HTMLElement>()
+const at = (e: PointerEvent) => { const r = bar.value!.getBoundingClientRect(); return { x: e.clientX - r.left, t: Math.min(Math.max(0, (e.clientX - r.left) / r.width), 1) * dur.value } }
+function barDown(e: PointerEvent) { if (!dur.value) return; bar.value!.setPointerCapture(e.pointerId); scrub.value = at(e).t }
+function barMove(e: PointerEvent) { const p = at(e); hoverX.value = p.x; if (scrub.value != null) scrub.value = p.t }
+function barUp() { if (scrub.value == null) return; seekTo(scrub.value); scrub.value = null; poke() }
+const hoverT = computed(() => hoverX.value == null || !bar.value ? 0 : (hoverX.value / bar.value.clientWidth) * dur.value)
+
+// picture: mouse click = play/pause, double click = fullscreen; touch tap = chrome, double tap a side = ±10 s, hold = 2×
+let clickTimer = 0
+let lastTap = 0
+let holdTimer = 0
+let held = false
+function stagePointerDown(e: PointerEvent) {
+  if (e.pointerType !== 'touch') return
+  held = false
+  holdTimer = window.setTimeout(() => { held = true; v().playbackRate = 2; showFlash('2× 快进中') }, 500)
+}
+function stagePointerUp(e: PointerEvent) {
+  clearTimeout(holdTimer)
+  if (e.pointerType !== 'touch') return
+  if (held) { held = false; v().playbackRate = rate.value; return }
+  const now = Date.now()
+  const w = (e.currentTarget as HTMLElement).clientWidth
+  if (now - lastTap < 280) {
+    clearTimeout(clickTimer)
+    if (e.offsetX < w * 0.35) seekBy(-10)
+    else if (e.offsetX > w * 0.65) seekBy(10)
+    lastTap = 0
+    return
+  }
+  lastTap = now
+  clickTimer = window.setTimeout(() => { if (idle.value || !playing.value) poke(); else idle.value = true }, 280)
+}
+function stageClick(e: MouseEvent) {
+  if ((e as PointerEvent).pointerType === 'touch') return
+  if (panel.value) { panel.value = ''; return }
+  clearTimeout(clickTimer)
+  clickTimer = window.setTimeout(togglePlay, 220)
+}
+function stageDbl(e: MouseEvent) { if ((e as PointerEvent).pointerType === 'touch') return; clearTimeout(clickTimer); toggleFull() }
+
+function onKey(e: KeyboardEvent) {
+  if (!video.value || e.metaKey || e.ctrlKey || e.target instanceof HTMLInputElement) return
+  const k = e.key
+  if (k === ' ' || k === 'k') { e.preventDefault(); togglePlay() }
+  else if (k === 'ArrowLeft') { e.preventDefault(); seekBy(-10) }
+  else if (k === 'ArrowRight') { e.preventDefault(); seekBy(10) }
+  else if (k === 'ArrowUp') { e.preventDefault(); setVolume(v().volume + 0.1); showFlash(`音量 ${Math.round(v().volume * 100)}%`) }
+  else if (k === 'ArrowDown') { e.preventDefault(); setVolume(v().volume - 0.1); showFlash(`音量 ${Math.round(v().volume * 100)}%`) }
+  else if (k === 'f') toggleFull()
+  else if (k === 'm') toggleMute()
+  else if (k === 'Escape' && panel.value) panel.value = ''
+  else if (k === ']' || k === '[') { const i = SPEEDS.indexOf(rate.value) + (k === ']' ? 1 : -1); if (SPEEDS[i]) { setRate(SPEEDS[i]); showFlash(`${SPEEDS[i]}×`) } }
+  else return
+  poke()
+}
+
+// ---------- element events ----------
+function onTime() {
+  const el = v()
+  if (target.value != null) {
+    // landed when the element plays near the target (not merely reporting the pending value)
+    if (el.seeking || Math.abs(realTime(el) - target.value) > 1.5) return
+    target.value = null
+  }
+  cur.value = realTime(el)
+  const b = el.buffered
+  for (let i = 0; i < b.length; i++) if (b.start(i) <= el.currentTime + 0.5 && b.end(i) >= el.currentTime) { buffered.value = b.end(i); break }
 }
 function onPlaying() {
-  if (started) return
-  started = true
-  report('start')
-  clearInterval(reportTimer)
-  reportTimer = window.setInterval(() => { if (!video.value?.paused) report('progress') }, 10000)
+  waiting.value = false
+  playing.value = true
+  if (!started) {
+    started = true
+    report('start')
+    reportTimer = window.setInterval(() => { if (!video.value?.paused) report('progress') }, 10000)
+  }
 }
-const onPause = () => { if (started) report('progress') }
-const onEnded = () => { report('stop'); started = false; clearInterval(reportTimer) }
-
-const onKey = (e: KeyboardEvent) => {
-  const v = video.value
-  if (!v || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return
-  if (e.key === ' ') { e.preventDefault(); v.paused ? v.play() : v.pause() }
-  else if (e.key === 'ArrowLeft') v.currentTime = Math.max(0, v.currentTime - 10)
-  else if (e.key === 'ArrowRight') v.currentTime = v.currentTime + 10
-  else if (e.key === 'f' || e.key === 'F') document.fullscreenElement ? document.exitFullscreen() : v.requestFullscreen?.()
-  else if (e.key === 'm' || e.key === 'M') v.muted = !v.muted
+function onPause() { playing.value = false; if (started) report('progress') }
+function onEnded() {
+  playing.value = false
+  report('stop'); started = false; clearInterval(reportTimer)
+  if (nextId.value) {
+    upNext.value = 8
+    upNextTimer = window.setInterval(() => { if (--upNext.value <= 0) { clearInterval(upNextTimer); playNext() } }, 1000)
+  }
 }
+function onError() {
+  const el = v()
+  if (!el.error || hls) return
+  waiting.value = false
+  fatal.value = plan.value.kind === 'direct'
+    ? `直接播放失败（${el.error.message || el.error.code}）。115 链接可能已过期，可以重试，或改用 Emby 转码。`
+    : `播放失败（${el.error.message || el.error.code}）`
+}
+const onVolume = () => { volume.value = v().volume; muted.value = v().muted; localStorage.setItem('mh_volume', String(v().volume)) }
+const onFull = () => { full.value = !!document.fullscreenElement }
 const onHide = () => { if (started) report('stop') }
+function playNext() { clearInterval(upNextTimer); upNext.value = 0; router.replace(`/play/${nextId.value}`) }
+const cancelNext = () => { clearInterval(upNextTimer); upNext.value = 0 }
 
 onMounted(async () => {
   document.addEventListener('keydown', onKey)
-  document.addEventListener('keydown', poke)
+  document.addEventListener('fullscreenchange', onFull)
   window.addEventListener('pagehide', onHide)
-  try {
-    info.value = await api(`/v1/embyadmin/play/${encodeURIComponent(props.id)}`, { timeoutMs: 45000 })
-  } catch (e) { err.value = errText(e); return }
+  const el = video.value!
+  el.volume = Math.min(1, Math.max(0, volume.value))
+  undoSeek = coalesceSeeks(el)
+  poke()
+  try { info.value = await api(`/v1/embyadmin/play/${encodeURIComponent(props.id)}`, { timeoutMs: 45000 }) } catch (e) { err.value = errText(e); return }
   if (!alive) return
   if (!sources.value.length) { err.value = 'Emby 没有返回可播放的文件'; return }
-  playSession = info.value.playSession || ''
+  await nextTick()
+  pickDefaultSub()
   const resume = (info.value.position || 0) / 1e7
-  if (resume > 30) resumeAsk.value = resume
-  else begin(0)
+  if (resume > 30) { resumeAsk.value = resume; waiting.value = false } else begin(0)
   if (it.value.type === 'Episode' && it.value.seriesId) {
     api(`/v1/emby/item/${it.value.seriesId}`).then(r => {
       const eps = (r.seasons || []).flatMap((s: any) => s.episodes)
@@ -212,73 +431,259 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   alive = false
+  clearSubs()
   teardown()
+  undoSeek?.()
+  for (const t of [idleTimer, flashTimer, clickTimer, holdTimer, seekAccTimer]) clearTimeout(t)
+  clearInterval(upNextTimer)
   document.removeEventListener('keydown', onKey)
-  document.removeEventListener('keydown', poke)
-  clearTimeout(idleTimer)
+  document.removeEventListener('fullscreenchange', onFull)
   window.removeEventListener('pagehide', onHide)
 })
 const back = () => (history.length > 1 ? router.back() : router.push('/library'))
 </script>
 
 <template>
-  <div class="player" :class="{ idle }" @mousemove="poke" @touchstart.passive="poke">
-    <header class="ph">
-      <div class="bar">
-        <button class="btn ghost" @click="back"><ArrowLeft :size="16" />返回</button>
-        <div class="grow ellipsis t">{{ title }}</div>
-        <template v-if="info && sources.length">
-          <Select v-if="sources.length > 1" :model-value="srcIdx" :options="sources.map((s, i) => ({ value: i, label: s.Name || `版本 ${i + 1}` }))" size="sm" aria-label="版本" @update:model-value="changeSource" />
-          <button class="btn sm" @click="switchMode"><Repeat2 :size="14" />{{ mode === 'direct' ? '改为转码' : '改为直接播放' }}</button>
-          <RouterLink v-if="nextId" :to="`/play/${nextId}`" class="btn sm"><SkipForward :size="14" />下一集</RouterLink>
-        </template>
-      </div>
-      <div class="meta">
-        <span v-if="info" class="xs">{{ describe }}</span>
-        <span v-if="fatal" class="xs err-t">{{ fatal }}</span>
-        <span v-if="info && !info.report" class="xs">服务端未登录 Emby 用户，不记录播放进度。</span>
-        <span class="xs hide-sm row keys"><Keyboard :size="13" />空格 播放/暂停 · ←/→ 10 秒 · F 全屏 · M 静音</span>
-      </div>
-    </header>
-    <div v-if="err" class="pad"><ErrorBox :text="err" @retry="() => router.go(0)" /></div>
-    <div v-else class="stage">
-      <video ref="video" controls playsinline preload="metadata" @error="onError" @playing="onPlaying(); poke()" @pause="onPause(); poke()" @ended="onEnded">
-        <track v-for="s in subs" :key="s.src" kind="subtitles" :label="s.label" :srclang="s.lang" :src="s.src" :default="s.def" />
-      </video>
-      <Loading v-if="!info" overlay text="正在读取播放信息" />
-      <Transition name="route">
-        <div v-if="resumeAsk" class="ov-card">
-          <div>上次看到 <b class="tnum">{{ ticks(resumeAsk * 1e7) }}</b></div>
-          <div class="row"><button class="btn primary" @click="begin(resumeAsk)">继续播放</button><button class="btn" @click="begin(0)">从头播放</button></div>
-        </div>
-        <div v-else-if="notice" class="ov-card">
-          <div class="small">{{ notice.text }}</div>
-          <div class="row">
-            <button class="btn primary" @click="start('hls', pos() || resumeChoice)">转码播放</button>
-            <button v-if="notice.direct" class="btn" @click="start('direct', pos() || resumeChoice)">尝试直接播放</button>
-          </div>
-        </div>
-      </Transition>
+  <div ref="root" class="player" :class="{ idle: !shown }" @mousemove="poke">
+    <video
+      ref="video" playsinline preload="auto" :style="{ objectFit: fit }"
+      @timeupdate="onTime" @durationchange="dur = video!.duration" @playing="onPlaying" @pause="onPause" @ended="onEnded"
+      @waiting="waiting = true" @canplay="waiting = false" @seeking="waiting = true" @seeked="waiting = false"
+      @volumechange="onVolume" @error="onError"
+    >
+      <track v-if="vttUrl" :key="vttUrl" kind="subtitles" :src="vttUrl" default @load="onTrackLoad" @error="onTrackError" />
+    </video>
+
+    <!-- picture layer: gestures, centre feedback, subtitles -->
+    <div class="stage" @pointerdown="stagePointerDown" @pointerup="stagePointerUp" @click="stageClick" @dblclick="stageDbl" />
+    <div class="cues" :class="{ lift: shown }" :style="{ '--sub-scale': subSize }" aria-live="off">
+      <div v-for="(c, i) in cueHtml" :key="i" class="cue" v-html="c" />
     </div>
+    <div v-if="waiting && !fatal && !resumeAsk && !err" class="spin"><LoaderCircle :size="54" :stroke-width="1.5" /></div>
+    <Transition name="pop">
+      <div v-if="flash" :key="flash.key" class="flash">
+        <Play v-if="flash.icon === 'play'" :size="40" fill="currentColor" />
+        <Pause v-else-if="flash.icon === 'pause'" :size="40" fill="currentColor" />
+        <span v-else>{{ flash.text }}</span>
+      </div>
+    </Transition>
+
+    <!-- top -->
+    <header class="top">
+      <button class="ib" aria-label="返回" @click="back"><ArrowLeft :size="26" /></button>
+      <div class="ttl">
+        <div class="t1 ellipsis">{{ title }}</div>
+        <div v-if="subtitle" class="t2 ellipsis">{{ subtitle }}</div>
+      </div>
+      <span v-if="subBusy" class="chip"><LoaderCircle :size="14" class="rot" />{{ subBusy }}</span>
+      <span v-else-if="subNote" class="chip">{{ subNote }}</span>
+    </header>
+
+    <!-- bottom -->
+    <footer v-if="info && !err" class="bot" @click.stop>
+      <div class="seek">
+        <div ref="bar" class="bar" @pointerdown="barDown" @pointermove="barMove" @pointerup="barUp" @pointerleave="hoverX = null">
+          <div class="rail">
+            <div class="buf" :style="{ width: `${dur ? (buffered / dur) * 100 : 0}%` }" />
+            <div class="fill" :style="{ width: `${dur ? (shownTime / dur) * 100 : 0}%` }" />
+          </div>
+          <div class="knob" :style="{ left: `${dur ? (shownTime / dur) * 100 : 0}%` }" />
+          <div v-if="hoverX != null && dur" class="tip tnum" :style="{ left: `${hoverX}px` }">{{ fmt(scrub ?? hoverT) }}</div>
+        </div>
+        <span class="left tnum">{{ dur ? `-${fmt(dur - shownTime)}` : '' }}</span>
+      </div>
+      <div class="ctl">
+        <button class="ib" :aria-label="playing ? '暂停' : '播放'" @click="togglePlay"><Pause v-if="playing" :size="30" fill="currentColor" /><Play v-else :size="30" fill="currentColor" /></button>
+        <button class="ib ten" aria-label="后退 10 秒" @click="seekBy(-10)"><RotateCcw :size="28" /><b>10</b></button>
+        <button class="ib ten" aria-label="前进 10 秒" @click="seekBy(10)"><RotateCw :size="28" /><b>10</b></button>
+        <div class="vol">
+          <button class="ib" aria-label="静音" @click="toggleMute"><VolumeX v-if="muted || volume === 0" :size="28" /><Volume1 v-else-if="volume < 0.5" :size="28" /><Volume2 v-else :size="28" /></button>
+          <input class="vr" type="range" min="0" max="1" step="0.02" :value="muted ? 0 : volume" aria-label="音量" @input="setVolume(+($event.target as HTMLInputElement).value)">
+        </div>
+        <span class="time tnum hide-sm">{{ fmt(shownTime) }} / {{ fmt(dur) }}</span>
+        <div class="mid ellipsis hide-sm">{{ title }}<span v-if="it.type === 'Episode'" class="dim"> · S{{ it.season }}:E{{ it.episode }}</span></div>
+        <button v-if="nextId" class="ib" aria-label="下一集" title="下一集" @click="playNext"><SkipForward :size="28" fill="currentColor" /></button>
+        <div class="pw">
+          <button class="ib" :class="{ on: panel === 'subs' }" aria-label="音频和字幕" title="音频和字幕" @click="togglePanel('subs')"><Captions :size="28" /></button>
+          <Transition name="pop">
+            <div v-if="panel === 'subs'" class="panel two">
+              <section>
+                <h4>音频</h4>
+                <button v-for="a in audios" :key="a.Index" class="opt" :class="{ sel: a.Index === curAudio }" @click="chooseAudio(a.Index)"><Check :size="16" class="ck" />{{ streamLabel(a) }}</button>
+                <p v-if="audios.length > 1" class="hint">切换音轨由 Emby 转码音频</p>
+              </section>
+              <section>
+                <h4>字幕</h4>
+                <button class="opt" :class="{ sel: subIdx == null }" @click="chooseSub(null)"><Check :size="16" class="ck" />关闭</button>
+                <button v-for="s in subtitles" :key="s.Index" class="opt" :class="{ sel: s.Index === subIdx }" @click="chooseSub(s.Index)">
+                  <Check :size="16" class="ck" /><span class="ellipsis">{{ streamLabel(s) }}</span>
+                  <em v-if="IMAGE_SUBS.has(String(s.Codec).toLowerCase())">转码</em><em v-else-if="!s.IsExternal">内嵌</em>
+                </button>
+                <div class="sz"><span>大小</span><button v-for="x in [0.8, 1, 1.25, 1.5]" :key="x" :class="{ sel: subSize === x }" @click="setSubSize(x)">{{ SUB_SIZES[x] }}</button></div>
+              </section>
+            </div>
+          </Transition>
+        </div>
+        <div class="pw">
+          <button class="ib" :class="{ on: panel === 'speed' }" aria-label="播放速度" title="播放速度" @click="togglePanel('speed')"><Gauge :size="28" /></button>
+          <Transition name="pop">
+            <div v-if="panel === 'speed'" class="panel speed">
+              <h4>播放速度</h4>
+              <div class="sp">
+                <button v-for="s in SPEEDS" :key="s" :class="{ sel: s === rate }" @click="setRate(s)"><i />{{ s }}×</button>
+              </div>
+            </div>
+          </Transition>
+        </div>
+        <div class="pw">
+          <button class="ib" :class="{ on: panel === 'more' }" aria-label="播放设置" title="播放设置" @click="togglePanel('more')"><SlidersHorizontal :size="26" /></button>
+          <Transition name="pop">
+            <div v-if="panel === 'more'" class="panel more">
+              <h4>画面</h4>
+              <button class="opt" :class="{ sel: fit === 'contain' }" @click="fit = 'contain'"><Check :size="16" class="ck" />完整显示</button>
+              <button class="opt" :class="{ sel: fit === 'cover' }" @click="fit = 'cover'"><Check :size="16" class="ck" />铺满屏幕</button>
+              <template v-if="sources.length > 1">
+                <h4>版本</h4>
+                <button v-for="(s, i) in sources" :key="s.Id" class="opt" :class="{ sel: i === srcIdx }" @click="chooseSource(i)"><Check :size="16" class="ck" /><span class="ellipsis">{{ s.Name || `版本 ${i + 1}` }}</span></button>
+              </template>
+              <h4>播放方式</h4>
+              <button class="opt" :class="{ sel: !forceTranscode }" @click="setTranscode(false)"><Check :size="16" class="ck" />自动（能直连就直连）</button>
+              <button class="opt" :class="{ sel: forceTranscode }" @click="setTranscode(true)"><Check :size="16" class="ck" />Emby 转码</button>
+              <p class="hint">{{ routeText }}<br>{{ describe }}</p>
+              <p v-if="!info.report" class="hint">服务端没有登录 Emby 用户，不记录播放进度。</p>
+            </div>
+          </Transition>
+        </div>
+        <button v-if="pipOk" class="ib hide-sm" aria-label="画中画" title="画中画" @click="togglePip"><PictureInPicture2 :size="26" /></button>
+        <button class="ib" :aria-label="full ? '退出全屏' : '全屏'" @click="toggleFull"><Minimize v-if="full" :size="28" /><Maximize v-else :size="28" /></button>
+      </div>
+    </footer>
+
+    <!-- cards -->
+    <Transition name="pop">
+      <div v-if="err" class="card"><div>{{ err }}</div><div class="row"><button class="btn primary" @click="router.go(0)">重试</button><button class="btn" @click="back">返回</button></div></div>
+      <div v-else-if="resumeAsk" class="card">
+        <div class="ct">{{ title }}</div>
+        <div class="dim">上次看到 <b class="tnum">{{ fmt(resumeAsk) }}</b></div>
+        <div class="row"><button class="btn primary" @click="begin(resumeAsk)"><Play :size="16" fill="currentColor" />继续播放</button><button class="btn" @click="begin(0)">从头播放</button></div>
+      </div>
+      <div v-else-if="fatal" class="card">
+        <div>{{ fatal }}</div>
+        <div class="row"><button class="btn primary" @click="reload">重试</button><button v-if="!forceTranscode" class="btn" @click="setTranscode(true)">改用 Emby 转码</button></div>
+      </div>
+      <div v-else-if="upNext" class="card next">
+        <div class="dim">即将播放下一集</div>
+        <div class="row"><button class="btn primary" @click="playNext"><SkipForward :size="16" fill="currentColor" />立即播放（{{ upNext }}）</button><button class="btn" @click="cancelNext">取消</button></div>
+      </div>
+    </Transition>
   </div>
 </template>
 
 <style scoped>
-/* full-bleed stage; the top bar floats over the picture and fades away while playing */
-.player { position: fixed; inset: 0; background: var(--media-bg); color: var(--media-ink); overflow: hidden; }
+.player { position: fixed; inset: 0; background: #000; color: var(--media-ink); overflow: hidden; user-select: none; -webkit-user-select: none; font-family: var(--font-ui); }
 .player.idle { cursor: none; }
-.stage { position: absolute; inset: 0; display: grid; place-items: center; }
-video { width: 100%; height: 100%; object-fit: contain; background: var(--media-bg); display: block; }
-.ph { position: absolute; inset: 0 0 auto; z-index: 5; display: grid; gap: 4px; padding: calc(10px + env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 28px max(16px, env(safe-area-inset-left));
-  background: linear-gradient(var(--media-scrim-strong), transparent); transition: opacity var(--dur-in) var(--ease-out), transform var(--dur-in) var(--ease-out); }
-.idle .ph { opacity: 0; transform: translateY(-8px); pointer-events: none; }
-.bar { display: flex; align-items: center; gap: 10px; }
-.meta { display: flex; flex-wrap: wrap; gap: 4px 14px; padding-left: 4px; color: var(--media-ink-2); }
-.keys { margin-left: auto; }
-.ph .btn { color: var(--media-ink); }
-.ph .btn:not(.ghost) { background: var(--media-glass); border-color: var(--media-line); }
-.t { font-weight: 600; font-size: var(--fs-lg); }
-.ov-card { position: absolute; z-index: 6; display: grid; gap: 12px; justify-items: center; padding: 18px 22px; border-radius: var(--radius); background: var(--media-panel); border: 1px solid var(--media-line); backdrop-filter: blur(8px); max-width: min(440px, 90vw); text-align: center; }
-.pad { position: absolute; inset: 120px 16px auto; }
-@media(max-width:650px){ .bar{flex-wrap:wrap} .t{flex-basis:60%;font-size:14px} }
+video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.stage { position: absolute; inset: 0; z-index: 1; }
+
+/* chrome: top and bottom gradients; both fade together */
+.top, .bot { position: absolute; left: 0; right: 0; z-index: 3; transition: opacity var(--dur-in) var(--ease-out), transform var(--dur-in) var(--ease-out); }
+.idle .top, .idle .bot { opacity: 0; pointer-events: none; }
+.idle .top { transform: translateY(-10px); }
+.idle .bot { transform: translateY(10px); }
+.top { top: 0; display: flex; align-items: center; gap: 14px; padding: calc(18px + env(safe-area-inset-top)) max(28px, env(safe-area-inset-right)) 64px max(20px, env(safe-area-inset-left)); background: linear-gradient(var(--media-scrim-strong), transparent); }
+.ttl { min-width: 0; flex: 1; }
+.t1 { font-size: var(--fs-xl); font-weight: 700; text-shadow: var(--media-text-shadow); }
+.t2 { font-size: var(--fs-sm); color: var(--media-ink-2); margin-top: 2px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); padding: 6px 10px; border-radius: var(--radius-pill); background: var(--media-chip); color: var(--media-ink-2); white-space: nowrap; }
+.bot { bottom: 0; padding: 80px max(28px, env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom)) max(28px, env(safe-area-inset-left)); background: linear-gradient(transparent, var(--media-scrim-strong)); }
+
+/* icon buttons */
+.ib { position: relative; display: inline-grid; place-items: center; width: 48px; height: 48px; border-radius: var(--radius-pill); color: var(--media-ink); background: none; border: 0; cursor: pointer; transition: transform var(--dur-fast) var(--ease-out), background var(--dur-fast); }
+.ib:hover, .ib.on { transform: scale(1.12); }
+.ib:active { transform: scale(0.96); }
+.ten b { position: absolute; font-size: 9px; font-weight: 800; top: 50%; left: 50%; transform: translate(-50%, -42%); }
+
+/* progress */
+.seek { display: flex; align-items: center; gap: 16px; margin-bottom: 6px; }
+.bar { position: relative; flex: 1; height: 24px; display: flex; align-items: center; cursor: pointer; touch-action: none; }
+.rail { position: relative; width: 100%; height: 4px; border-radius: var(--radius-pill); background: var(--media-track); overflow: hidden; transition: height var(--dur-fast) var(--ease-out); }
+.bar:hover .rail { height: 7px; }
+.buf, .fill { position: absolute; inset: 0 auto 0 0; }
+.buf { background: var(--media-ink-3); }
+.fill { background: var(--accent); }
+.knob { position: absolute; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 25%, transparent); transform: scale(0.75); transition: transform var(--dur-fast) var(--ease-out); }
+.bar:hover .knob { transform: scale(1); }
+.tip { position: absolute; bottom: 30px; transform: translateX(-50%); padding: 4px 8px; border-radius: var(--radius-sm); background: var(--media-panel); border: 1px solid var(--media-line); font-size: var(--fs-sm); white-space: nowrap; pointer-events: none; }
+.left { font-size: var(--fs-sm); color: var(--media-ink-2); min-width: 64px; text-align: right; }
+
+/* control row */
+.ctl { display: flex; align-items: center; gap: 10px; }
+.vol { display: flex; align-items: center; }
+.vr { width: 0; opacity: 0; accent-color: var(--accent); transition: width var(--dur-in) var(--ease-out), opacity var(--dur-in); cursor: pointer; }
+.vol:hover .vr, .vr:focus { width: 96px; opacity: 1; margin: 0 8px 0 2px; }
+.time { font-size: var(--fs-sm); color: var(--media-ink-2); margin-left: 4px; }
+.mid { flex: 1; text-align: center; font-size: var(--fs-md); font-weight: 600; padding: 0 12px; }
+.dim { color: var(--media-ink-2); font-weight: 400; }
+
+/* panels (popovers above the row) */
+.pw { position: relative; }
+.panel { position: absolute; right: -8px; bottom: 60px; z-index: 6; padding: 18px; border-radius: var(--radius-lg); background: var(--media-panel); border: 1px solid var(--media-line); box-shadow: var(--media-shadow); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); max-height: min(70vh, 520px); overflow: auto; }
+.panel h4 { margin: 0 0 8px; font-size: var(--fs-lg); font-weight: 700; }
+.panel h4:not(:first-child) { margin-top: 16px; }
+.panel.two { display: grid; grid-template-columns: 220px 260px; gap: 28px; }
+.panel.more { width: 280px; }
+.opt { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 8px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--media-ink-2); font-size: var(--fs-md); text-align: left; cursor: pointer; }
+.opt:hover { background: var(--media-glass-hover); color: var(--media-ink); }
+.opt .ck { flex: none; visibility: hidden; color: var(--accent); }
+.opt.sel { color: var(--media-ink); font-weight: 600; }
+.opt.sel .ck { visibility: visible; }
+.opt em { margin-left: auto; font-style: normal; font-size: var(--fs-xs); color: var(--media-ink-3); border: 1px solid var(--media-line); padding: 1px 6px; border-radius: var(--radius-xs); }
+.hint { margin: 10px 0 0; font-size: var(--fs-xs); color: var(--media-ink-3); line-height: 1.6; }
+.sz { display: flex; align-items: center; gap: 6px; margin-top: 12px; font-size: var(--fs-sm); color: var(--media-ink-2); }
+.sz button { padding: 4px 10px; border-radius: var(--radius-pill); border: 1px solid var(--media-line); background: none; color: var(--media-ink-2); cursor: pointer; }
+.sz button.sel { background: var(--media-ink); color: #000; border-color: transparent; }
+.panel.speed { width: min(520px, 86vw); }
+.sp { display: flex; justify-content: space-between; position: relative; padding-top: 6px; }
+.sp::before { content: ''; position: absolute; left: 14px; right: 14px; top: 15px; height: 2px; background: var(--media-track); }
+.sp button { position: relative; display: grid; justify-items: center; gap: 10px; border: 0; background: none; color: var(--media-ink-2); font-size: var(--fs-sm); cursor: pointer; }
+.sp i { width: 12px; height: 12px; border-radius: 50%; background: var(--media-ink-3); transition: transform var(--dur-fast); }
+.sp button.sel { color: var(--media-ink); font-weight: 700; }
+.sp button.sel i { background: var(--accent); transform: scale(1.6); }
+
+/* centre */
+.spin { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; pointer-events: none; color: var(--media-ink); }
+.spin :deep(svg), .rot { animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.flash { position: absolute; z-index: 2; top: 50%; left: 50%; transform: translate(-50%, -50%); display: grid; place-items: center; min-width: 88px; height: 88px; padding: 0 22px; border-radius: var(--radius-pill); background: var(--media-scrim); font-size: var(--fs-lg); font-weight: 700; pointer-events: none; }
+
+/* subtitles: drawn above the picture, lifted while the controls are up */
+.cues { position: absolute; left: 6%; right: 6%; bottom: 7%; z-index: 2; display: grid; justify-items: center; gap: 4px; pointer-events: none; transition: bottom var(--dur-in) var(--ease-out); }
+.cues.lift { bottom: 150px; }
+.cue { max-width: 100%; text-align: center; white-space: pre-line; font-weight: 600; line-height: 1.35; color: #fff; font-size: calc(clamp(18px, 2.6vw, 40px) * var(--sub-scale)); text-shadow: 0 0 4px #000, 0 2px 3px #000, 0 0 1px #000; }
+
+/* cards */
+.card { position: absolute; z-index: 7; left: 50%; top: 50%; transform: translate(-50%, -50%); display: grid; gap: 14px; justify-items: center; text-align: center; width: min(460px, 88vw); padding: 26px 28px; border-radius: var(--radius-lg); background: var(--media-panel); border: 1px solid var(--media-line); box-shadow: var(--media-shadow); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); line-height: 1.6; }
+.card .ct { font-size: var(--fs-xl); font-weight: 700; }
+.card.next { top: auto; bottom: 150px; left: auto; right: 40px; transform: none; width: auto; }
+.card .row { gap: 10px; flex-wrap: wrap; justify-content: center; }
+
+.pop-enter-active, .pop-leave-active { transition: opacity var(--dur-in) var(--ease-out), transform var(--dur-in) var(--ease-out); }
+.pop-enter-from, .pop-leave-to { opacity: 0; transform: translateY(6px) scale(0.98); }
+.flash.pop-enter-from, .flash.pop-leave-to, .card.pop-enter-from, .card.pop-leave-to { transform: translate(-50%, -50%) scale(0.92); }
+
+@media (max-width: 700px) {
+  .top { padding-top: calc(10px + env(safe-area-inset-top)); padding-bottom: 40px; }
+  .t1 { font-size: var(--fs-lg); }
+  .bot { padding: 50px 14px calc(10px + env(safe-area-inset-bottom)); }
+  .ctl { gap: 2px; }
+  .ib { width: 42px; height: 42px; }
+  .ib :deep(svg) { width: 24px; height: 24px; }
+  .vr { display: none; }
+  .mid { flex: 1; visibility: hidden; }
+  .panel { position: fixed; left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom)); }
+  .panel.two { grid-template-columns: 1fr 1fr; gap: 16px; }
+  .panel.more, .panel.speed { width: auto; }
+  .cues.lift { bottom: 110px; }
+  .card.next { right: 14px; bottom: 110px; }
+}
 </style>

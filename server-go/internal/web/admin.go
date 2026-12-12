@@ -453,16 +453,24 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 			return nil, err
 		}
 		uid := em.UserID()
+		// The item (title, resume position) and PlaybackInfo are independent: ask for both at once. The item query
+		// must not ask for MediaSources: for a .strm Emby then probes the remote file (~300 ms), and PlaybackInfo
+		// already does that once.
 		var it emby.Item
-		if uid != "" {
-			if err := em.Get(r.Context(), "/Users/"+uid+"/Items/"+id, nil, &it); err != nil {
-				return nil, upstream("读取条目", err)
+		itemErr := make(chan error, 1)
+		go func() {
+			if uid != "" {
+				itemErr <- em.Get(r.Context(), "/Users/"+uid+"/Items/"+id, url.Values{"Fields": {"ProductionYear"}}, &it)
+				return
 			}
-		} else if b, err := itemBrief(r.Context(), em, id); err != nil {
-			return nil, err
-		} else {
-			it = *b
-		}
+			res, err := em.Items(r.Context(), url.Values{"Ids": {id}, "Fields": {"ProductionYear"}})
+			if err == nil && len(res.Items) == 0 {
+				err = httpx.Errf(404, "Emby 里没有这个条目")
+			} else if err == nil {
+				it = res.Items[0]
+			}
+			itemErr <- err
+		}()
 		q := url.Values{}
 		if uid != "" {
 			q.Set("UserId", uid)
@@ -472,8 +480,16 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 			PlaySessionID string `json:"PlaySessionId"`
 			ErrorCode     string
 		}
-		if err := em.Send(r.Context(), "POST", "/Items/"+id+"/PlaybackInfo", q, map[string]any{}, &pi); err != nil {
-			return nil, upstream("读取播放信息", err)
+		piErr := em.Send(r.Context(), "POST", "/Items/"+id+"/PlaybackInfo", q, map[string]any{}, &pi)
+		if err := <-itemErr; err != nil {
+			var he *httpx.Error
+			if errors.As(err, &he) {
+				return nil, err
+			}
+			return nil, upstream("读取条目", err)
+		}
+		if piErr != nil {
+			return nil, upstream("读取播放信息", piErr)
 		}
 		if pi.ErrorCode != "" {
 			return nil, httpx.Errf(502, "Emby 不允许播放：%s", pi.ErrorCode)
