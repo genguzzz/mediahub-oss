@@ -42,8 +42,8 @@ func (s *S) registerHome(mux *http.ServeMux) {
 
 func (s *S) home(w http.ResponseWriter, r *http.Request) (any, error) {
 	ctx := r.Context()
-	adult := httpx.Query(r).Bool("adult")
-	uid := s.Emby.UserID()
+	adult := s.adultOK(r)
+	uid := s.Emby.UID(ctx)
 	out := home{Next: homeRow{Name: "接着追剧", Items: []homeTitle{}}, Libraries: []homeRow{}, Resume: homeRow{Name: "继续观看", Items: []homeTitle{}}}
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -61,7 +61,7 @@ func (s *S) home(w http.ResponseWriter, r *http.Request) (any, error) {
 			q.Set("SortOrder", "Descending")
 		}
 		var data emby.Items
-		if err := s.Emby.Get(ctx, path, q, &data); err != nil {
+		if err := s.Emby.UserGet(ctx, path, q, &data); err != nil {
 			slog.Warn("home row failed", "library", row.ID, "err", err)
 			row.Error = "未能读取" + row.Name
 			return
@@ -84,7 +84,7 @@ func (s *S) home(w http.ResponseWriter, r *http.Request) (any, error) {
 		wg.Go(func() { load(&out.Next, "/Shows/NextUp", "Episode") })
 		wg.Go(func() { load(&out.Resume, path+"/Resume", "Movie,Episode") })
 	}
-	views, err := s.Emby.VirtualFolders(ctx)
+	views, err := s.Emby.UserViews(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +117,7 @@ func (s *S) setItemState(w http.ResponseWriter, r *http.Request) (any, error) {
 	if segment == "" || b.Value == nil {
 		return nil, httpx.BadRequest("需要指定收藏或观看状态")
 	}
-	uid := s.Emby.UserID()
+	uid := s.Emby.UID(r.Context())
 	if uid == "" {
 		return nil, httpx.Errf(503, "服务端还没登录 Emby 用户")
 	}
@@ -125,7 +125,7 @@ func (s *S) setItemState(w http.ResponseWriter, r *http.Request) (any, error) {
 	if *b.Value {
 		method = http.MethodPost
 	}
-	if err := s.Emby.Send(r.Context(), method, "/Users/"+uid+"/"+segment+"/"+id, nil, nil, nil); err != nil {
+	if err := s.Emby.UserSend(r.Context(), method, "/Users/"+uid+"/"+segment+"/"+id, nil, nil, nil); err != nil {
 		return nil, err
 	}
 	return map[string]bool{"ok": true}, nil

@@ -59,6 +59,12 @@ type Config struct {
 	Policy string // optional JSON overriding the selection policy
 
 	SubscribeEvery int // minutes between subscription searches (0 = off)
+
+	// Accounts (internal/auth): web sign-in with Emby users.
+	UserTemplate   string // EMBY_USER_TEMPLATE: Emby user (name or id) whose policy new accounts copy
+	SessionDays    int    // SESSION_DAYS: a session ends after this many days without use
+	CookieInsecure bool   // COOKIE_INSECURE=1: session cookie without Secure (plain-HTTP LAN only)
+	TrustProxy     bool   // TRUST_PROXY=1: client IP for rate limits from X-Forwarded-For / X-Real-IP
 }
 
 func env(k, def string) string {
@@ -105,6 +111,10 @@ func Load() (*Config, error) {
 	c.EmbyPlayURL = strings.TrimRight(env("EMBY_PLAY_URL", c.EmbyURL), "/")
 	c.BufferMaxGB, _ = strconv.ParseFloat(env("BUFFER_MAX_GB", "20"), 64)
 	c.SubscribeEvery, _ = strconv.Atoi(env("SUBSCRIBE_EVERY_MIN", "240"))
+	c.UserTemplate = os.Getenv("EMBY_USER_TEMPLATE")
+	c.SessionDays, _ = strconv.Atoi(env("SESSION_DAYS", "30"))
+	c.CookieInsecure = os.Getenv("COOKIE_INSECURE") == "1"
+	c.TrustProxy = os.Getenv("TRUST_PROXY") == "1"
 	for _, s := range strings.Split(os.Getenv("EXCLUDE_INDEXERS"), ",") {
 		if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
 			c.ExcludeIndexers = append(c.ExcludeIndexers, n)

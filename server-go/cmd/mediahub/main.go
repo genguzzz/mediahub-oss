@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/genguzzz/mediahub-oss/server-go/internal/auth"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/cache"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/config"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/emby"
@@ -48,12 +49,14 @@ func main() {
 
 	em := emby.New(cfg.EmbyURL, cfg.EmbyAPIKey, cfg.EmbyUser, cfg.EmbyPass, cfg.EmbyLibRoot)
 	mux := http.NewServeMux()
+	az := auth.New(cfg, st, em)
+	az.Register(mux)
 	server.Register(ctx, mux, cfg, st, em)
 	if miss := cfg.Missing(); len(miss) > 0 {
 		slog.Warn("not configured (features using them answer 503)", "missing", strings.Join(miss, ", "))
 	}
 
-	srv := &http.Server{Addr: cfg.Host + ":" + cfg.Port, Handler: middleware(cfg, mux), ReadHeaderTimeout: 20 * time.Second}
+	srv := &http.Server{Addr: cfg.Host + ":" + cfg.Port, Handler: middleware(cfg, az, mux), ReadHeaderTimeout: 20 * time.Second}
 	go func() {
 		<-ctx.Done()
 		sctx, c := context.WithTimeout(context.Background(), 10*time.Second)
@@ -69,14 +72,12 @@ func main() {
 
 var ridOK = regexp.MustCompile(`^[\w-]{6,64}$`)
 
+// tokenOK checks ADMIN_TOKEN for /admin (Bearer only).
 func tokenOK(r *http.Request, want string) bool {
-	auth := r.Header.Get("authorization")
-	got := strings.TrimPrefix(auth, "Bearer ")
-	if got == auth {
+	h := r.Header.Get("authorization")
+	got := strings.TrimPrefix(h, "Bearer ")
+	if got == h {
 		got = ""
-	}
-	if auth == "" && (r.Method == "GET" || r.Method == "HEAD") && (strings.HasPrefix(r.URL.Path, "/v1/img/") || r.URL.Path == "/v1/subs/file") {
-		got = r.URL.Query().Get("token")
 	}
 	return want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
@@ -94,7 +95,7 @@ func (r *recorder) Flush() {
 }
 func (r *recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
-func middleware(cfg *config.Config, next http.Handler) http.Handler {
+func middleware(cfg *config.Config, az *auth.Service, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rid := r.Header.Get("x-request-id")
 		if !ridOK.MatchString(rid) {
@@ -105,8 +106,9 @@ func middleware(cfg *config.Config, next http.Handler) http.Handler {
 		r = httpx.WithRequestID(r, rid)
 		h := w.Header()
 		h.Set("x-request-id", rid)
-		// Any origin (as the Node server): auth is a bearer token, never a cookie, so a foreign page gains nothing.
-		// Covers the iOS shell (capacitor://localhost) and the app's web preview build.
+		// Any origin (as the Node server), never with credentials: a foreign page cannot send the session cookie
+		// along (SameSite=Strict, and cookie-authenticated changes must come from this origin — auth.Check).
+		// Bearer tokens cover the iOS shell (capacitor://localhost) and the app's web preview build.
 		h.Set("Access-Control-Allow-Origin", "*")
 		h.Set("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, x-request-id, x-cache-epoch, x-cache-max-age, x-config-version")
 		if r.Method == "OPTIONS" {
@@ -117,9 +119,15 @@ func middleware(cfg *config.Config, next http.Handler) http.Handler {
 			return
 		}
 		p := r.URL.Path
-		if strings.HasPrefix(p, "/v1/") && !tokenOK(r, cfg.AppToken) || strings.HasPrefix(p, "/admin/") && !tokenOK(r, cfg.AdminToken) {
+		if strings.HasPrefix(p, "/admin/") && !tokenOK(r, cfg.AdminToken) {
 			httpx.Write(w, 401, map[string]string{"error": "unauthorized"})
 			return
+		}
+		if strings.HasPrefix(p, "/v1/") || strings.HasPrefix(p, "/emby/") {
+			var ok bool
+			if r, ok = az.Check(w, r); !ok {
+				return
+			}
 		}
 		if strings.HasPrefix(p, "/v1/") {
 			for k, v := range cache.Headers() {
