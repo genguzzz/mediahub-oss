@@ -307,7 +307,7 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 		}
 		out := []map[string]any{}
 		for _, u := range us {
-			out = append(out, map[string]any{"id": u.ID, "name": u.Name, "admin": u.Policy.IsAdministrator, "disabled": u.Policy.IsDisabled,
+			out = append(out, map[string]any{"id": u.ID, "name": u.Name, "admin": cfg.IsAdmin(u.ID, u.Policy.IsAdministrator), "disabled": u.Policy.IsDisabled,
 				"lastActivity": u.LastActivityDate, "lastLogin": u.LastLoginDate, "allFolders": u.Policy.EnableAllFolders, "folders": len(u.Policy.EnabledFolders)})
 		}
 		return map[string]any{"users": out}, nil

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { DropdownMenuRoot, DropdownMenuTrigger, DropdownMenuPortal, DropdownMenuContent, DropdownMenuItem } from 'reka-ui'
 import { Cloud, HardDriveDownload, ArrowLeftRight, MoreVertical, Pause, Play, Trash2, CheckCheck, Megaphone, ArrowDown, ArrowUp, ListChecks } from 'lucide-vue-next'
@@ -49,6 +49,10 @@ function reset() { data.value = null; err.value = ''; stale.value = ''; load(); 
 watch([tab, qbFilter], reset)
 onMounted(reset)
 onUnmounted(() => { alive = false; clearTimeout(timer); seq++ })
+// kept alive inside 管理: stop polling while another tab shows, refresh quietly (no skeleton) on return
+let shown = true
+onDeactivated(() => { shown = false; clearTimeout(timer) })
+onActivated(() => { if (shown) return; shown = true; load(); schedule() })
 
 // 115
 const C115: Record<number, [string, string]> = { 0: ['等待中', ''], 1: ['下载中', 'info'], 2: ['已完成', 'good'], [-1]: ['失败', 'bad'] }

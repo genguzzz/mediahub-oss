@@ -51,6 +51,19 @@ Ids are checked against `^\w+$`. Errors use `httpx.Errf` with Chinese messages.
 
 ### Audio-only conversion (remux)
 
+The player says when it converts: a quiet 音频转换 (or 转码 for Emby's HLS) tag at the right of the top bar; hovering or
+focusing it shows why (the codec the browser lacks, or the chosen track), how (picture copied, sound to AAC stereo) and
+the state (preparing, or playing with N seconds buffered, and how long this stretch took to start). If the converted
+stream breaks off (a server restart, a dropped connection: MediaError 2), the player opens it again where it stopped
+with a toast, at most once a minute; a second break within the minute shows the error card.
+
+**Dolby Vision profile 5** (Emby `ExtendedVideoSubType` `DoviProfile5x`, typical of streaming WEB-DLs named `DV`
+without `HDR10`) has no HDR10/SDR base layer; Chromium decodes it as plain HEVC and the picture is green and purple.
+Emby's transcode on this server only scales (no Dolby Vision reshaping or tone mapping), and doing it ourselves
+(ffmpeg libplacebo) needs a GPU the server lacks, so the player plays it and shows a 杜比视界 tag whose hover says
+why the colours are off and that the iOS app shows them right. The selection policy scores such releases down
+(`dv_only`, −30) so ingest prefers a DV+HDR10 or plain HDR10 release.
+
 A file whose picture the browser plays but whose sound it can't (EAC3, DTS, TrueHD…), or with a non-default
 audio track chosen, used to go to Emby's HLS transcode: Emby probed the file and its ffmpeg reached the 115
 CDN directly from the server, 6–10 s before the first segment. Now the server runs ffmpeg itself (in the
@@ -74,7 +87,7 @@ image): video copied, the chosen audio track to AAC stereo, written as one progr
 
 ## Accounts (`internal/auth`)
 
-People sign in with their **Emby accounts**; there is no user database of our own. Admin = Emby `Policy.IsAdministrator`.
+People sign in with their **Emby accounts**; there is no user database of our own. Who administers *this site* is separate from Emby's own flag: `ADMIN_USERS` (comma-separated Emby user IDs) lists them; when it is empty, Emby's administrators (`Policy.IsAdministrator`) are the admins (`config.IsAdmin`).
 
 - **Sign-in** `POST /v1/auth/login {username, password, bearer?}` → Emby `POST /Users/AuthenticateByName` with a DeviceId of its own per session (so logging out one browser leaves the others signed in). The server stores a session — Emby user id, name, admin flag and that user's Emby access token — in the store (`sessions`, keyed by the SHA-256 of the session token, so restarts keep everyone signed in and the database holds no usable session token). The browser gets an opaque `mhs_…` token in the `mh_session` cookie (HttpOnly, Secure unless `COOKIE_INSECURE=1`, SameSite=Strict, `SESSION_DAYS`); with `bearer:true` (the iOS shell) the token is in the answer instead and goes in `Authorization: Bearer`. A session unused for `SESSION_DAYS` ends.
 - **Every request** with a session re-reads its Emby user at most every 5 minutes with the user's own token: a revoked token, a deleted or disabled user ends the session; admin rights follow Emby.
@@ -113,7 +126,9 @@ web/src/
 
 **Motion.** Routes fade out in 120 ms and settle in over 260 ms (`.route-*` in `style.css`). Images fade in when loaded, the home spotlight crossfades its backdrops and advances every 8 s (paused on hover), dialogs rise in, and the mobile menu slides in from the right. All durations are tokens, and `prefers-reduced-motion` turns them off.
 
-**Navigation.** On PC the header shows 首页 / 媒体库 / 发现 / 订阅 and a 更多 menu. Below 900 px those four are a bottom tab bar, and the other pages are in a menu sheet behind the menu button at the top right (`NavDrawer`). Both menus use the same grouped list in `App.vue`.
+**Navigation.** On PC the header shows 首页 / 媒体库 / 发现 / 订阅 and a 更多 menu that opens on hover (a click still toggles it). 更多 holds only the pages people open often: 观看记录, 资源搜索, 入库任务 and 管理 for admins; 观看记录, 分类探索 and 设置 for members (admins reach 设置 from the account menu). Below 900 px the four are a bottom tab bar and the same list is a menu sheet behind the menu button at the top right (`NavDrawer`); both come from one list in `App.vue`.
+
+**管理** (`#/admin/{overview,libraries,downloads,users,health,log}`, `views/Admin.vue`) is every administrative page in one place, as tabs: 概览 (the dashboard, `Dashboard.vue`), 媒体库 (Emby libraries and its scheduled tasks), 下载器 (`Downloads.vue`), 用户 (accounts, then invite codes), 健康检查 (`Health.vue`), 日志 (Emby activity). The embedded pages keep their actions, which sit at the right end of the tab row; switching tabs keeps the page mounted, so only the content below the tabs changes. The old addresses `#/dashboard`, `#/downloads`, `#/health`, `#/admin/invites` and `#/admin/tasks` redirect to their tab.
 
 **Player.** `#/play/{id}` (`views/Player.vue` + `player/`) has its own controls in a Netflix layout drawn with the project tokens: title on top; a full-width progress bar (hover time, remaining time) and one control row at the bottom (play, ±10 s, volume, next episode, 选集, 音频和字幕, speed, 画面/版本/播放方式, PiP, fullscreen). The four panels behave and look alike: a mouse opens one by resting on its button and closes it by leaving (touch toggles), each grows out of its button, the heading stays while the list under it scrolls, and a panel never runs past the space above the controls. 选集 lists the series' episodes by season with thumbnails, marks the one playing, and warms the link of the one the pointer rests on. Everything fades after 3 s of stillness while playing. A saved position resumes at once, with 从 mm:ss 继续播放 · 从头播放 as a quiet line above the bar for 8 s. Touch: tap shows the controls, double tap on a side seeks ±10 s, holding plays at 2×. Keys: space/K, ←/→, ↑/↓, F, M, [ ], Z / X (subtitles 0.1 s earlier / later; with Shift 0.5 s).
 
@@ -135,7 +150,7 @@ How it plays, and why (measured against a 115 strm library):
 | 首页 | `#/home` | `/v1/emby/home` (resume, next up, the newest items of each library; each row fails on its own), `/v1/discover/trending` |
 | 观看记录 | `#/watch` | `/v1/emby/played?kind=recent\|resume\|played` |
 | 人物 | `#/person/{id}` | `/v1/tmdb/person/{id}` |
-| 仪表盘 | `#/dashboard` | `/v1/emby/played?kind=resume`, `/v1/emby/latest`, `/v1/stats`, `/v1/overview` + `/v1/pipeline`, `/v1/embyadmin/sessions`, `/v1/health` (each card loads and fails on its own; tasks and sessions refresh every 30 s) |
+| 管理 · 概览 | `#/admin` | `/v1/emby/played?kind=resume`, `/v1/emby/latest`, `/v1/stats`, `/v1/overview` + `/v1/pipeline`, `/v1/embyadmin/sessions`, `/v1/health` (each card loads and fails on its own; tasks and sessions refresh every 30 s) |
 | 媒体库 | `#/library[/{viewId}]?sort&q&start`, `#/item/{id}` | `/v1/emby/views` (`adult` views hidden unless enabled), `/v1/emby/items` (paged 48), `/v1/emby/item/{id}`. The buttons 刷新元数据 / 识别 use `/v1/embyadmin/items/...`. 删除 calls `/v1/emby/item/{id}/delete` as a dry run, shows the plan, asks for confirmation, then deletes |
 | 播放 | `#/play/{id}` | `/v1/embyadmin/play/{id}` and `/stream/{id}/link` start direct play straight away; `/play/{id}/sources` is asked once the link is in (Emby's probe goes through the same OpenList) and only switches route (or fills audio and subtitle lists) when the streams need it; otherwise `/emby/Videos/{id}/stream?static=true&MediaSourceId=` or `/emby/Videos/{id}/master.m3u8` (see Player above). Subtitles `/emby/Videos/{id}/{msid}/Subtitles/{i}/Stream.{vtt,ass}`, online subtitles `/v1/subs/search`, `/v1/subs/files`, `/v1/subs/file?path=<source>`, fonts `/emby/Videos/{id}/{msid}/Attachments/{i}/Stream`, progress `/v1/embyadmin/playing`, next episode through `/v1/emby/item/{seriesId}` |
 | 探索 | `#/explore?type&genre&network&sort` | `/v1/tmdb/discover` (infinite scroll) |
@@ -145,9 +160,9 @@ How it plays, and why (measured against a 115 strm library):
 | 资源搜索 | `#/resources?tmdbid&type&season&title` (smart) or `?kw=&src=` (raw) | SSE `/v1/search/stream`, `POST /v1/search/stream/more`, `/v1/sources`. A row opens a dialog that calls `POST /v1/ingest` with `dryRun:true` first, then the real submit |
 | 订阅 | `#/subscribe?type&id=` (`#/subscribe/{id}` redirects) | `/v1/subscriptions`, `/v1/subscriptions/{id}`, `POST …/{id}/search`, `DELETE …/{id}`; the strip under the tabs shows `/v1/subscriptions/status` (last RSS check, last auto-subscribe run and what it skipped) with 检查 RSS (`POST …/rss/run`) and 运行自动订阅 (`POST …/auto/run`, only when `AUTO_SUBSCRIBE` is set) |
 | 入库任务 | `#/tasks?f=&hash=` | `/v1/pipeline` (every 5 s while visible), `…/{hash}/events`, `/files`, `/candidates`, `/reselect`, `/retry {mode}`, `/cancel`, `/delete {files}`, `POST /v1/pipeline/run`; 黑名单 tab: `/v1/blacklist`, `POST /v1/blacklist/remove` |
-| 下载器 | `#/downloads?t=115\|qb\|openlist` | `/v1/offline` (15 s), `POST /v1/offline/delete`; `/v1/qb?filter=` (5 s), `POST /v1/qb/action`; `/v1/openlist` (10 s) |
-| Emby 管理 | `#/admin/{overview,libraries,users,invites,tasks,log}` | `/v1/embyadmin/*` (tasks poll every 2 s while one is running). 用户 (`components/UserAdmin.vue`): 新建用户, 可见媒体库, 重设密码, 禁用 / 启用, 删除 (one action: deletes the Emby account and its watch history, signs it out everywhere; asks first). 邀请码 (`components/InviteAdmin.vue`): 新建 with uses, days and a note (copied on creation), 复制, 撤销, 删除, and who registered with each |
-| 健康检查 | `#/health` | `/v1/system/status` (shown if the server has it), `/v1/health`, `POST /v1/health/run`, `POST /v1/health/fix` |
+| 管理 · 下载器 | `#/admin/downloads` | `/v1/offline` (15 s), `POST /v1/offline/delete`; `/v1/qb?filter=` (5 s), `POST /v1/qb/action`; `/v1/openlist` (10 s) |
+| 管理 · 媒体库 / 用户 / 日志 | `#/admin/{libraries,users,log}` | `/v1/embyadmin/*` (tasks poll every 2 s while one is running). 用户 (`components/UserAdmin.vue`): 新建用户, 可见媒体库, 重设密码, 禁用 / 启用, 删除 (one action: deletes the Emby account and its watch history, signs it out everywhere; asks first). 邀请码 (`components/InviteAdmin.vue`): 新建 with uses, days and a note (copied on creation), 复制, 撤销, 删除, and who registered with each |
+| 管理 · 健康检查 | `#/admin/health` | `/v1/system/status` (shown if the server has it), `/v1/health`, `POST /v1/health/run`, `POST /v1/health/fix` |
 | 设定 | `#/settings` | 账号 (who is signed in, 退出登录) or, with the access token, 更换访问令牌 (and server address in the app), theme (dark by default), adult content (`PUT /v1/auth/prefs` for accounts, this device for the token); for admins `POST /v1/cache/clear`, `/v1/config` (read-only), `/v1/system/status` |
 | 登录 | (no hash: shown while signed out) | `POST /v1/auth/login`, `POST /v1/auth/register`, then `/v1/auth/me` and `/v1/session` |
 

@@ -130,7 +130,7 @@ const refreshAll = () => [resume, latest, stats, days, ov, pipe, sessions, healt
         <div v-for="e in ov.data.value?.errors || []" :key="e" class="xs warn-t">{{ e }}</div>
       </Widget>
 
-      <Widget title="正在播放" :min-h="165" :icon="MonitorPlay" :loading="sessions.loading.value" :error="sessions.error.value" :stale="sessions.stale.value" :has-data="!!sessions.data.value" to="/admin" toLabel="Emby" @retry="sessions.reload">
+      <Widget title="正在播放" :span="2" :min-h="165" :icon="MonitorPlay" :loading="sessions.loading.value" :error="sessions.error.value" :stale="sessions.stale.value" :has-data="!!sessions.data.value" to="/admin" toLabel="Emby" @retry="sessions.reload">
         <div v-if="sessions.data.value?.sessions?.length" class="list"><SessionRow v-for="(s, i) in sessions.data.value.sessions" :key="i" :s="s" /></div>
         <Empty v-else text="没有人在播放" compact />
       </Widget>
@@ -167,7 +167,7 @@ const refreshAll = () => [resume, latest, stats, days, ov, pipe, sessions, healt
 </template>
 
 <style scoped>
-.dash { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); grid-auto-flow: row dense; align-items: stretch; }
+.dash { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); grid-auto-flow: row dense; align-items: stretch; }
 /* cards keep a fixed minimum so data arriving does not grow a row (the tallest loaded card is about 300px) */
 @media (min-width: 901px) { .dash > :deep(.w:not(.full)) { min-height: 308px; } }
 .foot { margin-top: 10px; }

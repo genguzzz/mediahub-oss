@@ -50,7 +50,7 @@ const defaultJSON = `{
  "tv": {"per_episode_gb": [0.25, 4.0], "ideal_per_episode_gb": [1.0, 3.0]},
  "movie": {"min_gb": 2.0, "max_gb": 90.0, "ideal_gb": [8.0, 40.0]},
  "weights": {"hevc": 20, "av1": 6, "avc": 0, "2160p": 24, "1080p": 10, "720p": -15, "bd": 10, "web": 3,
-   "hdr": 4, "cn_sub": 0, "cn_sub_inner": 0, "bilingual": 0, "softsub": 4, "pack": 18, "group": 12,
+   "hdr": 4, "dv_only": -30, "cn_sub": 0, "cn_sub_inner": 0, "bilingual": 0, "softsub": 4, "pack": 18, "group": 12,
    "seeders_log": 3, "size_ideal": 10, "size_ok": 0, "size_bad": -40,
    "foreign": -35, "multi_season_extra": -15, "bitrate_high": -30},
  "cn_groups": ["喵萌", "Nekomoe", "千夏", "豌豆", "BeanSub", "华盟", "诸神", "Kamigami", "北宇治", "桜都", "Sakurato",
@@ -208,6 +208,7 @@ type Features struct {
 	HEVC, AV1, AVC                           bool
 	Res                                      string
 	BD, Web, HDR, CNSub, Foreign, CNSubInner bool
+	DVOnly                                   bool // Dolby Vision with no HDR10 layer named (profile 5): browsers show it green
 	Softsub, Hardsub, Bilingual              bool
 	Groups                                   []string
 }
@@ -264,6 +265,7 @@ func Feat(title string, size float64, seeders int, episodes []int, p *Policy) Fe
 	f.BD = Match(`(?i)\bbd|blu-?ray|bdrip`, t)
 	f.Web = Match(`(?i)web-?(dl|rip)|webrip`, t)
 	f.HDR = Match(`(?i)\bhdr|dolby ?vision|\bdv\b`, t)
+	f.DVOnly = Match(`(?i)dolby ?vision|\bdo?vi?\b`, t) && !Match(`(?i)\bhdr(10)?\b|hdr10\+?|\bhlg\b`, t)
 	f.CNSub = Match(`简|繁|中文|中字|双语|chs|cht|\bgb\b|big5|jpsc|jptc|zh-?(cn|tw|hans|hant)`, low)
 	if !f.CNSub {
 		for _, g := range p.CNGroups {
@@ -291,7 +293,7 @@ func (f Features) Tags() []string {
 	for _, x := range []struct {
 		n  string
 		ok bool
-	}{{"HEVC", f.HEVC}, {"AV1", f.AV1}, {"HDR", f.HDR}, {"BD", f.BD}, {"WEB", f.Web && !f.BD}, {"中字", f.CNSub}, {"内封", f.CNSubInner},
+	}{{"HEVC", f.HEVC}, {"AV1", f.AV1}, {"HDR", f.HDR}, {"仅杜比视界", f.DVOnly}, {"BD", f.BD}, {"WEB", f.Web && !f.BD}, {"中字", f.CNSub}, {"内封", f.CNSubInner},
 		{"软字幕", f.Softsub}, {"硬字幕", f.Hardsub}, {"双语", f.Bilingual}} {
 		if x.ok {
 			out = append(out, x.n)
@@ -370,6 +372,7 @@ func Score(f Features, kind string, p *Policy, needEps int, epMinutes float64) (
 	add("bd", f.BD, "")
 	add("web", f.Web && !f.BD, "")
 	add("hdr", f.HDR, "")
+	add("dv_only", f.DVOnly, "仅杜比视界")
 	add("cn_sub", f.CNSub, "中文字幕")
 	add("cn_sub_inner", f.CNSubInner, "内封")
 	add("bilingual", f.Bilingual, "双语")

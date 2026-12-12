@@ -2,6 +2,8 @@ import { createRouter, createWebHashHistory } from 'vue-router'
 import Home from './views/Home.vue'
 import { isAdmin, store } from './store'
 
+// meta.key: pages whose address changes within them (媒体库's library, 管理's tab) keep one key, so switching
+// does not run the page transition over the title and tabs; only their content changes.
 // Hash history: the Go server serves index.html only at /, and the iOS app loads it from its own origin.
 // Paths match the old UI's hashes, so links such as #/tasks?hash=… keep working.
 export const router = createRouter({
@@ -11,8 +13,7 @@ export const router = createRouter({
     { path: '/home', component: Home, meta: { title: '首页' } },
     { path: '/watch', component: () => import('./views/Watch.vue'), meta: { title: '观看记录' } },
     { path: '/person/:id', component: () => import('./views/Person.vue'), props: true, meta: { title: '人物作品', nav: '/discover' } },
-    { path: '/dashboard', component: () => import('./views/Dashboard.vue'), meta: { title: '仪表盘', admin: true } },
-    { path: '/library/:view?', component: () => import('./views/Library.vue'), props: true, meta: { title: '媒体库' } },
+    { path: '/library/:view?', component: () => import('./views/Library.vue'), props: true, meta: { title: '媒体库', key: '/library' } },
     { path: '/item/:id', component: () => import('./views/LibraryItem.vue'), props: true, meta: { title: '媒体库', nav: '/library' } },
     { path: '/play/:id', component: () => import('./views/Player.vue'), props: true, meta: { title: '播放', bare: true } },
     { path: '/discover', component: () => import('./views/Discover.vue'), meta: { title: '发现' } },
@@ -24,16 +25,21 @@ export const router = createRouter({
     { path: '/subscribe', component: () => import('./views/Subscribe.vue'), meta: { title: '我的订阅', admin: true } },
     { path: '/subscribe/:id', redirect: to => ({ path: '/subscribe', query: { id: String(to.params.id) } }) },
     { path: '/tasks', component: () => import('./views/Tasks.vue'), meta: { title: '入库任务', admin: true } },
-    { path: '/downloads', component: () => import('./views/Downloads.vue'), meta: { title: '下载器', admin: true } },
-    { path: '/admin/:tab?', component: () => import('./views/Admin.vue'), props: true, meta: { title: 'Emby 管理', admin: true } },
-    { path: '/health', component: () => import('./views/Health.vue'), meta: { title: '健康检查', admin: true } },
+    // 管理: one page whose tabs are the dashboard, Emby libraries, downloaders, users, health and log; the old
+    // separate pages redirect to their tab, so links such as #/health keep working.
+    { path: '/dashboard', redirect: '/admin' },
+    { path: '/downloads', redirect: '/admin/downloads' },
+    { path: '/health', redirect: '/admin/health' },
+    { path: '/admin/invites', redirect: '/admin/users' },
+    { path: '/admin/tasks', redirect: '/admin/libraries' },
+    { path: '/admin/:tab?', component: () => import('./views/Admin.vue'), props: true, meta: { title: '管理', admin: true, key: '/admin' } },
     { path: '/settings', component: () => import('./views/Settings.vue'), meta: { title: '设置' } },
     { path: '/:rest(.*)*', component: () => import('./views/NotFound.vue'), meta: { title: '没有这个页面' } },
   ],
   scrollBehavior: (_to, _from, saved) => saved || { top: 0 },
 })
 
-// Pages marked admin (ingest, tasks, downloaders, health, Emby 管理) are for administrators; the server refuses
+// Pages marked admin (ingest, tasks, 管理) are for administrators; the server refuses
 // their calls to other accounts anyway, so this only keeps people off pages that cannot load.
 router.beforeEach(to => (to.meta.admin && store.authed && !isAdmin() ? '/home' : true))
 

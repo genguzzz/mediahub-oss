@@ -8,7 +8,7 @@
  *     transcode audio only;
  *   - video it can't decode, or an image subtitle (PGS/DVD) to burn in → full transcode to H.264.
  */
-export interface Stream { Type: string; Index: number; Codec?: string; Language?: string; DisplayTitle?: string; Title?: string; IsDefault?: boolean; IsExternal?: boolean; DeliveryUrl?: string; Width?: number; Height?: number; Channels?: number }
+export interface Stream { Type: string; Index: number; Codec?: string; Language?: string; DisplayTitle?: string; Title?: string; IsDefault?: boolean; IsExternal?: boolean; DeliveryUrl?: string; Width?: number; Height?: number; Channels?: number; VideoRange?: string; ExtendedVideoSubType?: string }
 export interface Source { Id: string; Name?: string; Container?: string; Size?: number; MediaStreams?: Stream[]; DefaultAudioStreamIndex?: number; DefaultSubtitleStreamIndex?: number; RunTimeTicks?: number }
 
 // remux: the picture plays as is, the server converts only the audio (/v1/remux); hls: Emby re-encodes the picture.
@@ -39,6 +39,10 @@ export function videoOk(s: Source) {
   const codec = VIDEO[lc(v.Codec)]
   return !!codec && can(`${box === 'video/x-matroska' ? 'video/mp4' : box}; codecs="${codec}"`)
 }
+/** Dolby Vision profile 5 has no HDR10 or SDR base layer: its colours are in Dolby's own IPT encoding, which a
+ *  browser decodes as ordinary HEVC and shows green and purple. Emby's transcode here only scales (no Dolby Vision
+ *  reshaping or tone mapping), and doing it ourselves needs a GPU, so the player plays it and says so. */
+export const dolbyVisionOnly = (s: Source) => /^DoviProfile5/i.test(streams(s, 'Video')[0]?.ExtendedVideoSubType || '')
 export const audioOk = (a?: Stream) => !a || (!!AUDIO[lc(a.Codec)] && can(AUDIO[lc(a.Codec)]))
 
 /** The route for this source, audio track and burned-in subtitle (image subtitles only). */
@@ -62,7 +66,8 @@ export function hlsPath(itemId: string, s: Source, r: Extract<Route, { kind: 'hl
     AudioCodec: 'aac', AllowAudioStreamCopy: 'false', TranscodingMaxAudioChannels: '2', AudioBitrate: '256000',
     SegmentContainer: 'mp4', MaxStreamingBitrate: '200000000', BreakOnNonKeyFrames: 'True',
   })
-  if (!r.videoCopy) q.set('VideoBitrate', '16000000')
+  // re-encoding: 1080p at most, so a 4K source transcodes fast enough on a CPU
+  if (!r.videoCopy) { q.set('VideoBitrate', '16000000'); q.set('MaxHeight', '1080') }
   if (r.audioIndex != null) q.set('AudioStreamIndex', String(r.audioIndex))
   if (r.burnSub != null) { q.set('SubtitleStreamIndex', String(r.burnSub)); q.set('SubtitleMethod', 'Encode') }
   return `/emby/Videos/${itemId}/master.m3u8?${q}`

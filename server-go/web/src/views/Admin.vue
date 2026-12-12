@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { Server, MonitorPlay, Activity, ScrollText, ScanLine, RefreshCw, FolderTree, Play, Square, ChevronLeft, ChevronRight, Film, Tv, Library } from 'lucide-vue-next'
-import Widget from '../components/Widget.vue'
-import SessionRow from '../components/SessionRow.vue'
+import { ScrollText, ScanLine, RefreshCw, FolderTree, Play, Square, ChevronLeft, ChevronRight, Film, Tv, Library } from 'lucide-vue-next'
+import Dashboard from './Dashboard.vue'
+import Downloads from './Downloads.vue'
+import Health from './Health.vue'
 import RefreshDialog from '../components/RefreshDialog.vue'
 import UserAdmin from '../components/UserAdmin.vue'
 import InviteAdmin from '../components/InviteAdmin.vue'
@@ -11,21 +12,21 @@ import Tabs from '../components/ui/Tabs.vue'
 import Meter from '../components/ui/Meter.vue'
 import Empty from '../components/ui/Empty.vue'
 import ErrorBox from '../components/ui/ErrorBox.vue'
-import { api, post, errText, type Session } from '../api'
+import { api, post, errText } from '../api'
 import { useLoad } from '../composables/load'
 import { attempt, toast } from '../store'
 import { ago, date } from '../fmt'
 
-/** Emby 管理 (/v1/embyadmin/...): 概览 / 媒体库 / 用户 / 邀请码 / 计划任务 / 日志. */
+/** 管理: every administrative page in one place, as tabs — 概览 (the dashboard), 媒体库 (Emby libraries and its
+ *  scheduled tasks), 下载器, 用户 (accounts and invite codes), 健康检查, 日志 (Emby activity). */
 const props = defineProps<{ tab?: string }>()
 const router = useRouter()
-type T = 'overview' | 'libraries' | 'users' | 'invites' | 'tasks' | 'log'
-const tab = computed<T>({ get: () => (props.tab as T) || 'overview', set: v => router.replace(`/admin/${v}`) })
-
-// overview
-const info = useLoad(() => api('/v1/embyadmin/info'), { immediate: tab.value === 'overview' })
-const sessions = useLoad(() => api<{ sessions: Session[] }>('/v1/embyadmin/sessions'), { every: tab.value === 'overview' ? 10000 : undefined, immediate: tab.value === 'overview' })
-const activity = useLoad(() => api('/v1/embyadmin/activity?limit=15'), { immediate: tab.value === 'overview' })
+type T = 'overview' | 'libraries' | 'downloads' | 'users' | 'health' | 'log'
+const TABS: { value: T; label: string }[] = [
+  { value: 'overview', label: '概览' }, { value: 'libraries', label: '媒体库' }, { value: 'downloads', label: '下载器' },
+  { value: 'users', label: '用户' }, { value: 'health', label: '健康检查' }, { value: 'log', label: '日志' },
+]
+const tab = computed<T>({ get: () => (TABS.some(t => t.value === props.tab) ? props.tab as T : 'overview'), set: v => router.replace(v === 'overview' ? '/admin' : `/admin/${v}`) })
 
 // libraries
 const libs = useLoad(() => api('/v1/embyadmin/libraries', { timeoutMs: 60000 }), { immediate: tab.value === 'libraries' })
@@ -46,7 +47,7 @@ async function loadTasks() {
   clearTimeout(tTimer)
   if (alive && (tasks.value.tasks || []).some((t: any) => t.state !== 'Idle')) tTimer = window.setTimeout(loadTasks, 2000)
 }
-if (tab.value === 'tasks') loadTasks()
+if (tab.value === 'libraries') loadTasks()
 onUnmounted(() => { alive = false; clearTimeout(tTimer) })
 const byCat = computed(() => {
   const m = new Map<string, any[]>()
@@ -64,6 +65,11 @@ async function runTask(t: any) {
 const LIMIT = 50
 const start = ref(0)
 const log = useLoad(() => api(`/v1/embyadmin/activity?start=${start.value}&limit=${LIMIT}`), { immediate: tab.value === 'log' })
+// Switching tabs keeps this page (only the content below the tabs changes): load a tab's data when first shown.
+watch(tab, t => {
+  if (t === 'libraries') { if (!libs.data.value) libs.reload(); loadTasks() }
+  if (t === 'log' && !log.data.value) log.reload()
+})
 const page = (d: number) => { start.value = Math.max(0, start.value + d * LIMIT); log.reload() }
 const sevTone = (s: string) => (s === 'Error' ? 'bad' : s === 'Warn' ? 'warn' : '')
 const sevName = (s: string) => (s === 'Error' ? '错误' : s === 'Warn' ? '警告' : '信息')
@@ -71,36 +77,13 @@ const sevName = (s: string) => (s === 'Error' ? '错误' : s === 'Warn' ? '警�
 
 <template>
   <div class="page">
-    <div class="page-head"><h1>Emby 管理</h1></div>
-    <Tabs v-model="tab" :items="[{ value: 'overview', label: '概览' }, { value: 'libraries', label: '媒体库' }, { value: 'users', label: '用户' }, { value: 'invites', label: '邀请码' }, { value: 'tasks', label: '计划任务' }, { value: 'log', label: '日志' }]" />
+    <div class="page-head"><h1>管理</h1></div>
+    <Tabs v-model="tab" :items="TABS" />
 
-    <!-- 概览 -->
-    <div v-if="tab === 'overview'" class="ov">
-      <Widget title="服务器" :icon="Server" :loading="info.loading.value" :error="info.error.value" :has-data="!!info.data.value" @retry="info.reload">
-        <template v-if="info.data.value">
-          <div class="srv"><b>{{ info.data.value.ServerName }}</b><span class="tag">Emby {{ info.data.value.Version }}</span></div>
-          <div class="xs muted" style="margin: 4px 0 10px">{{ info.data.value.OperatingSystemDisplayName }}</div>
-          <div class="tags">
-            <span v-if="info.data.value.HasPendingRestart" class="tag warn">需要重启 Emby</span>
-            <span v-if="info.data.value.HasUpdateAvailable" class="tag info">有可用更新</span>
-            <span class="tag" :class="info.data.value.userConfigured ? 'good' : ''">{{ info.data.value.userConfigured ? '服务端已登录 Emby 用户，播放进度会记录' : '服务端未登录 Emby 用户，不记录播放进度' }}</span>
-          </div>
-        </template>
-      </Widget>
-      <Widget title="正在播放" :icon="MonitorPlay" :loading="sessions.loading.value" :error="sessions.error.value" :stale="sessions.stale.value" :has-data="!!sessions.data.value" @retry="sessions.reload">
-        <div v-if="sessions.data.value?.sessions?.length" class="list"><SessionRow v-for="(s, i) in sessions.data.value.sessions" :key="i" :s="s" /></div>
-        <Empty v-else text="没有人在播放" compact />
-      </Widget>
-      <Widget title="最近活动" :icon="Activity" :span="99" :loading="activity.loading.value" :error="activity.error.value" :has-data="!!activity.data.value" to="/admin/log" toLabel="日志" @retry="activity.reload">
-        <div v-if="activity.data.value?.items?.length" class="list">
-          <div v-for="(e, i) in activity.data.value.items" :key="i" class="li">
-            <span class="tag" :class="sevTone(e.severity)">{{ sevName(e.severity) }}</span>
-            <div class="grow"><div class="ellipsis">{{ e.name }}</div><div v-if="e.overview" class="xs muted ellipsis">{{ e.overview }}</div></div>
-            <span class="xs muted" :title="date(e.date)">{{ ago(e.date) }}</span>
-          </div>
-        </div>
-        <Empty v-else text="没有记录" compact />
-      </Widget>
+    <!-- 概览, 下载器, 健康检查: the pages themselves, without their own title -->
+    <!-- kept alive: going back to a tab shows it as it was, refreshing in the background, not a skeleton again -->
+    <div v-if="tab === 'overview' || tab === 'downloads' || tab === 'health'" class="embed">
+      <KeepAlive><component :is="tab === 'overview' ? Dashboard : tab === 'downloads' ? Downloads : Health" :key="tab" /></KeepAlive>
     </div>
 
     <!-- 媒体库 -->
@@ -130,16 +113,7 @@ const sevName = (s: string) => (s === 'Error' ? '错误' : s === 'Warn' ? '警�
           </div>
         </article>
       </div>
-    </template>
-
-    <!-- 用户 -->
-    <UserAdmin v-else-if="tab === 'users'" />
-
-    <!-- 邀请码 -->
-    <InviteAdmin v-else-if="tab === 'invites'" />
-
-    <!-- 计划任务 -->
-    <template v-else-if="tab === 'tasks'">
+      <h2 class="sec">计划任务</h2>
       <ErrorBox v-if="tErr && !tasks" :text="tErr" @retry="loadTasks" />
       <div v-else-if="!tasks" class="stack"><div v-for="i in 3" :key="i" class="skel" style="height: 140px"></div></div>
       <template v-else>
@@ -167,8 +141,15 @@ const sevName = (s: string) => (s === 'Error' ? '错误' : s === 'Warn' ? '警�
       </template>
     </template>
 
+    <!-- 用户 and the invite codes that create them -->
+    <template v-else-if="tab === 'users'">
+      <UserAdmin />
+      <h2 class="sec">邀请码</h2>
+      <InviteAdmin />
+    </template>
+
     <!-- 日志 -->
-    <template v-else>
+    <template v-else-if="tab === 'log'">
       <ErrorBox v-if="log.error.value" :text="log.error.value" @retry="log.reload" />
       <div v-else-if="!log.data.value" class="skel" style="height: 300px"></div>
       <template v-else>
@@ -201,5 +182,12 @@ const sevName = (s: string) => (s === 'Error' ? '错误' : s === 'Warn' ? '警�
 .lib .panel-h { margin: 0; }
 .paths { display: grid; gap: 2px; }
 .task { align-items: flex-start; }
+.sec { font-size: var(--fs-lg); font-weight: 700; margin-top: 18px; }
+/* an embedded page keeps its actions row but not its own title or padding */
+.embed { position: relative; }
+.embed :deep(.page) { padding: 0; }
+.embed :deep(.page-head h1) { display: none; }
+/* on wide screens the page's own actions (全部刷新, 立即检查, the downloader switch) sit at the right end of the tab row */
+@media (min-width: 901px) { .embed :deep(.page-head) { position: absolute; right: 0; top: -54px; margin: 0; min-height: 0; } }
 .pager { display: flex; align-items: center; justify-content: center; gap: 14px; }
 </style>
