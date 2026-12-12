@@ -45,10 +45,10 @@ export function route(s: Source, audioIndex?: number, burnSub?: number): Route {
   const def = defaultAudio(s)
   const audio = audioIndex == null ? def : streams(s, 'Audio').find(m => m.Index === audioIndex)
   const vOk = videoOk(s)
-  if (burnSub != null) return { kind: 'hls', videoCopy: false, audioIndex: audio?.Index, burnSub, why: '烧录图形字幕' }
+  if (burnSub != null) return { kind: 'hls', videoCopy: false, audioIndex: audio?.Index, burnSub, why: '图形字幕需合成到画面' }
   if (!vOk) return { kind: 'hls', videoCopy: false, audioIndex: audio?.Index, why: '浏览器不支持该视频格式' }
-  if (!audioOk(audio)) return { kind: 'hls', videoCopy: true, audioIndex: audio?.Index, why: `浏览器不能解码 ${audio?.Codec?.toUpperCase()} 音频` }
-  if (audio && def && audio.Index !== def.Index) return { kind: 'hls', videoCopy: true, audioIndex: audio.Index, why: '切换音轨' }
+  if (!audioOk(audio)) return { kind: 'hls', videoCopy: true, audioIndex: audio?.Index, why: `浏览器不支持 ${audio?.Codec?.toUpperCase()} 音频` }
+  if (audio && def && audio.Index !== def.Index) return { kind: 'hls', videoCopy: true, audioIndex: audio.Index, why: '所选音轨需要转码' }
   return { kind: 'direct' }
 }
 

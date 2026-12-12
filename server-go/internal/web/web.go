@@ -169,7 +169,7 @@ func embyProxy(cfg *config.Config) http.Handler {
 			res.Header.Set("Cache-Control", "private, no-store")
 			if loc := res.Header.Get("location"); loc != "" {
 				loc = scrub(loc)
-				if strings.HasPrefix(loc, cfg.EmbyPlayURL+"/") { // the gateway's own address → same origin
+				if strings.HasPrefix(loc, cfg.EmbyPlayURL+"/emby/") { // the gateway's own /emby address → same origin; its /d/ (OpenList) stays absolute
 					loc = strings.TrimPrefix(loc, cfg.EmbyPlayURL)
 				}
 				res.Header.Set("location", loc)

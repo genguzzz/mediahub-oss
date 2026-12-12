@@ -31,7 +31,7 @@ const sections = computed(() => (d.data.value?.sections || []).filter(s => (s.gr
       <span class="spacer"></span>
       <RouterLink to="/explore" class="btn"><Compass :size="14" />按类型探索</RouterLink>
     </div>
-    <Empty v-if="!services?.tmdb" :icon="Compass" text="尚未连接 TMDb" hint="在服务器配置 TMDb 后，就能浏览趋势、电影、剧集和动画榜单。">
+    <Empty v-if="!services?.tmdb" :icon="Compass" text="尚未连接 TMDb" hint="服务器配置 TMDb 后，可浏览趋势、电影、剧集和动画榜单。">
       <RouterLink to="/health" class="btn">检查连接</RouterLink>
     </Empty>
     <ErrorBox v-else-if="d.error.value"  :text="d.error.value" @retry="d.reload" />

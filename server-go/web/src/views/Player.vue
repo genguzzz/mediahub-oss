@@ -115,7 +115,7 @@ const describe = computed(() => {
   const a = audios.value.find(x => x.Index === curAudio.value)
   return [src.value.Container?.toUpperCase(), v && `${v.Codec?.toUpperCase()} ${v.Height ? v.Height + 'p' : ''}`, a && `${a.Codec?.toUpperCase()} ${a.Channels || ''}ch`, src.value.Size && size(src.value.Size)].filter(Boolean).join(' · ')
 })
-const routeText = computed(() => plan.value.kind === 'direct' ? '直接播放（从 115 直连读取）' : `Emby 转码：${plan.value.why}${plan.value.videoCopy ? '（画面不转码）' : ''}`)
+const routeText = computed(() => plan.value.kind === 'direct' ? '当前：直接播放，从 115 读取原文件' : `当前：转码播放，${plan.value.why}${plan.value.videoCopy ? '，仅转换音频' : ''}`)
 
 const fmt = (s: number) => {
   if (!isFinite(s) || s < 0) s = 0
@@ -176,7 +176,7 @@ async function load(at: number) {
   const s = src.value
   const sub = subtitles.value.find(m => m.Index === subIdx.value)
   const burn = sub && IMAGE_SUBS.has(String(sub.Codec).toLowerCase()) ? sub.Index : undefined
-  const r = forceTranscode.value ? { kind: 'hls' as const, videoCopy: false, audioIndex: curAudio.value ?? undefined, burnSub: burn, why: '手动选择转码' } : pickRoute(s, audioIdx.value ?? undefined, burn)
+  const r = forceTranscode.value ? { kind: 'hls' as const, videoCopy: false, audioIndex: curAudio.value ?? undefined, burnSub: burn, why: '已手动选择' } : pickRoute(s, audioIdx.value ?? undefined, burn)
   plan.value = r
   if (r.kind === 'direct') {
     // Resolve the 115 link once and play from the CDN itself, so seeks don't go back through the gateway.
@@ -403,7 +403,7 @@ const stallTimer = window.setInterval(() => {
   if (!el || fatal.value || plan.value.kind !== 'direct' || !el.getAttribute('src')) return
   if (waiting.value && !el.paused && Date.now() - lastData > 12000) {
     console.warn('direct play stalled', { t: realTime(el), ready: el.readyState, net: el.networkState })
-    fatal.value = '115 没有返回数据（链接可能被限流或已失效）。重新连接会获取一个新的链接。'
+    fatal.value = '115 未返回数据，链接可能已失效或被限流。重新连接将获取新的链接。'
   }
 }, 2000)
 function onTime() {
@@ -442,7 +442,7 @@ function onError() {
   if (!el.error || hls) return
   waiting.value = false
   fatal.value = plan.value.kind === 'direct'
-    ? `直接播放失败（${el.error.message || el.error.code}）。115 链接可能已过期，可以重试，或改用 Emby 转码。`
+    ? `未能直接播放（${el.error.message || el.error.code}）。115 链接可能已过期，可重新连接或改用转码播放。`
     : `播放失败（${el.error.message || el.error.code}）`
 }
 const onVolume = () => { volume.value = v().volume; muted.value = v().muted; localStorage.setItem('mh_volume', String(v().volume)) }
@@ -547,7 +547,7 @@ const back = () => (history.length > 1 ? router.back() : router.push('/library')
     <!-- bottom -->
     <footer v-if="info && !err" class="bot" @click.stop>
       <Transition name="pop">
-        <div v-if="autoMuted" class="resume">浏览器要求先静音播放<span class="sep">·</span><button @click="unmute">开启声音</button></div>
+        <div v-if="autoMuted" class="resume">浏览器限制自动播放声音，当前为静音<span class="sep">·</span><button @click="unmute">开启声音</button></div>
         <div v-if="resumed" class="resume">从 <b class="tnum">{{ fmt(resumed) }}</b> 继续播放<span class="sep">·</span><button @click="fromStart">从头播放</button></div>
       </Transition>
       <div class="seek">
@@ -579,7 +579,7 @@ const back = () => (history.length > 1 ? router.back() : router.push('/library')
               <section>
                 <h4>音频</h4>
                 <button v-for="a in audios" :key="a.Index" class="opt" :class="{ sel: a.Index === curAudio }" @click="chooseAudio(a.Index)"><Check :size="16" class="ck" />{{ streamLabel(a) }}</button>
-                <p v-if="audios.length > 1" class="hint">切换音轨由 Emby 转码音频</p>
+                <p v-if="audios.length > 1" class="hint">选择非默认音轨时将转码音频</p>
               </section>
               <section>
                 <h4>字幕</h4>
@@ -616,8 +616,8 @@ const back = () => (history.length > 1 ? router.back() : router.push('/library')
                 <button v-for="(s, i) in sources" :key="s.Id" class="opt" :class="{ sel: i === srcIdx }" @click="chooseSource(i)"><Check :size="16" class="ck" /><span class="ellipsis">{{ s.Name || `版本 ${i + 1}` }}</span></button>
               </template>
               <h4>播放方式</h4>
-              <button class="opt" :class="{ sel: !forceTranscode }" @click="setTranscode(false)"><Check :size="16" class="ck" />自动（能直连就直连）</button>
-              <button class="opt" :class="{ sel: forceTranscode }" @click="setTranscode(true)"><Check :size="16" class="ck" />Emby 转码</button>
+              <button class="opt" :class="{ sel: !forceTranscode }" @click="setTranscode(false)"><Check :size="16" class="ck" />自动</button>
+              <button class="opt" :class="{ sel: forceTranscode }" @click="setTranscode(true)"><Check :size="16" class="ck" />转码播放</button>
               <p class="hint">{{ routeText }}<br>{{ describe }}</p>
               <p v-if="!info.report" class="hint">服务端没有登录 Emby 用户，不记录播放进度。</p>
             </div>
@@ -633,7 +633,7 @@ const back = () => (history.length > 1 ? router.back() : router.push('/library')
       <div v-if="err" class="card"><div>{{ err }}</div><div class="row"><button class="btn primary" @click="router.go(0)">重试</button><button class="btn" @click="back">返回</button></div></div>
       <div v-else-if="fatal" class="card">
         <div>{{ fatal }}</div>
-        <div class="row"><button class="btn primary" @click="reload">重新连接</button><button v-if="!forceTranscode" class="btn" @click="setTranscode(true)">改用 Emby 转码</button></div>
+        <div class="row"><button class="btn primary" @click="reload">重新连接</button><button v-if="!forceTranscode" class="btn" @click="setTranscode(true)">改用转码播放</button></div>
       </div>
       <div v-else-if="upNext" class="card next">
         <div class="dim">即将播放下一集</div>
