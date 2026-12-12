@@ -81,9 +81,6 @@ let ass: JASSUBType | null = null
 let cjk: { name: string; data: Uint8Array } | null | undefined
 let undoSeek: (() => void) | null = null
 let hlsSession = ''
-let cdnLink = '' // resolved 115 link of the current direct play
-let reopenTimer = 0
-let reopens = 0
 let started = false
 let alive = true
 let reportTimer = 0
@@ -151,42 +148,12 @@ function stopHls() {
     hlsSession = ''
   }
 }
-/**
- * A 115 link serves at most two connections at a time; a third gets 403 and the element stalls. Seeking
- * outside the buffer makes Chrome open another Range request while older ones stay open, so a far seek
- * reopens the source at the target instead: changing src closes every old connection, and the element
- * reads from one position again, like the iOS engine's single reader. Seeks inside the buffer stay seeks.
- */
-function reopen(t: number) {
-  const el = video.value
-  if (!el || plan.value.kind !== 'direct' || !cdnLink) return false
-  const resume = !el.paused
-  const link = cdnLink
-  // Tear down first so the old connections close before the new ones open.
-  el.removeAttribute('src')
-  el.load()
-  waiting.value = true
-  clearTimeout(reopenTimer)
-  reopenTimer = window.setTimeout(() => {
-    if (!alive || cdnLink !== link) return
-    // A new URL each time: Chrome's media cache is keyed by URL and would otherwise reuse the old loader
-    // state (stuck behind the refused connection) without touching the network. 115 ignores the extra param.
-    el.src = `${link}${link.includes('?') ? '&' : '?'}_r=${++reopens}`
-    el.addEventListener('loadedmetadata', () => {
-      rawSeek(el, t)
-      el.playbackRate = rate.value
-      if (resume) el.play().catch(e => console.info('play after reopen:', e.name))
-    }, { once: true })
-  }, 150)
-  return true
-}
 function teardown() {
   const v = video.value
   if (started) report('stop')
   started = false
   clearInterval(reportTimer)
   stopHls()
-  cdnLink = ''
   if (v) { v.removeAttribute('src'); v.load() }
 }
 
@@ -202,12 +169,10 @@ async function load(at: number) {
   const r = forceTranscode.value ? { kind: 'hls' as const, videoCopy: false, audioIndex: curAudio.value ?? undefined, burnSub: burn, why: '手动选择转码' } : pickRoute(s, audioIdx.value ?? undefined, burn)
   plan.value = r
   if (r.kind === 'direct') {
-    // Resolve the 115 link once and play from the CDN itself; far seeks reopen this link (reopen below)
-    // instead of going back through the gateway.
+    // Resolve the 115 link once and play from the CDN itself, so seeks don't go back through the gateway.
     const link = await api<{ url: string }>(`/v1/embyadmin/stream/${encodeURIComponent(it.value.id)}/link?source=${encodeURIComponent(s.Id)}`, { timeoutMs: 30000 })
       .catch(e => { fatal.value = `未能获取播放地址：${errText(e)}`; return null })
     if (!alive || !link) return
-    cdnLink = link.url
     v.src = link.url || mediaUrl(`/emby/Videos/${it.value.id}/stream?static=true&MediaSourceId=${encodeURIComponent(s.Id)}`)
     if (at > 0) v.addEventListener('loadedmetadata', () => rawSeek(v, at), { once: true })
   } else {
@@ -469,7 +434,7 @@ onMounted(async () => {
   window.addEventListener('pagehide', onHide)
   const el = video.value!
   el.volume = Math.min(1, Math.max(0, volume.value))
-  undoSeek = coalesceSeeks(el, 250, reopen)
+  undoSeek = coalesceSeeks(el)
   poke()
   try { info.value = await api(`/v1/embyadmin/play/${encodeURIComponent(props.id)}`, { timeoutMs: 45000 }) } catch (e) { err.value = errText(e); return }
   if (!alive) return
@@ -495,7 +460,7 @@ onBeforeUnmount(() => {
   clearSubs()
   teardown()
   undoSeek?.()
-  for (const t of [idleTimer, flashTimer, clickTimer, holdTimer, seekAccTimer, resumedTimer, reopenTimer]) clearTimeout(t)
+  for (const t of [idleTimer, flashTimer, clickTimer, holdTimer, seekAccTimer, resumedTimer]) clearTimeout(t)
   clearInterval(stallTimer)
   clearInterval(upNextTimer)
   document.removeEventListener('keydown', onKey)
