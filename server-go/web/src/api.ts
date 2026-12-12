@@ -140,7 +140,14 @@ export interface MediaRelated {
 export interface Subscription {
   id: number; title: string; year: string; type: Kind; season: number | null; tmdbid: number | null; source: string
   poster: string | null; backdrop?: string | null; state: string; total: number | null; lack: number | null
-  lastSearch: string | null; lastUpdate: string | null
+  lastSearch: string | null; lastUpdate: string | null; by?: string; start?: number
+}
+/** GET /v1/subscriptions/status: the RSS check and the auto-subscribe helper (Bangumi new anime). */
+export interface SubJobs {
+  search: { everyMin: number }
+  rss: { everyMin: number; last: { at: number; releases: number; new: number; matched: { id: number; title: string; release: string; searched: boolean; submitted?: number; note?: string }[]; errors: string[] } | null }
+  auto: { source: string; enabled: boolean; maxTotal: number; block: string[] | null
+    last: { at: number; seen: number; existing: number; added: { id: number; name: string; season: number; start: number }[]; skipped: { name: string; why: string }[]; error?: string } | null }
 }
 export interface SubEpisode { ep: number; tmdbEp: number; state: string; hash: string | null; detail: string }
 export interface SubDetail {
