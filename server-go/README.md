@@ -8,7 +8,7 @@ iPhone 影库 / 浏览器 ──HTTPS──▶ mediahub (Go, :8793)
    ├─ Prowlarr API + 直连源 Nyaa / AnimeTosho / Mikan / 动漫花园 / sukebei   ←  原来插件 + MP 搜索
    ├─ 选片策略 policy（插件 policy.py 原样移植）
    ├─ 入库流水线：115 离线（网页接口）→ 卡住转 NAS 缓冲（qBittorrent）→ OpenList 写 strm → Emby 刷新 → 推送确认
-   ├─ 订阅：自己存，定时按订阅搜索 → 选片 → 入库（原来 MP 订阅 + 插件）
+   ├─ 订阅：自己存；RSS 检查（每 30 分钟）+ 定时搜索 → 选片 → 入库；可选每天自动订阅 Bangumi 新番（原来 MP 订阅 + 自动订阅助手 + 插件守卫）
    ├─ Emby：管理 API（API key）+ 以 App 账号登录的 websocket（LibraryChanged 推送确认刮削）
    ├─ 在线源目录 catalog（JavDB / Jable / hanime / Hanime1，FlareSolverr、SOURCE_PROXY 出口）
    └─ Web 界面 / 和 /emby/*（反代到网关：播放 → go-emby2openlist → 302 115 直链）
@@ -30,15 +30,18 @@ iPhone 影库 / 浏览器 ──HTTPS──▶ mediahub (Go, :8793)
 | `internal/policy` | 关键词、特征、打分、`pick` | `policy.py` |
 | `internal/search` | 渐进搜索任务（SSE 推送、翻页、复用、取消） | `hub.py` 渐进搜索 |
 | `internal/pipeline` | 任务、提交、115 跟踪、缓冲、strm、Emby 确认、黑名单、事件 | `pipeline.py`、`hub.py` 任务部分 |
-| `internal/subscribe` | 订阅存储、每集状态、定时搜索 | MP 订阅 + `hub.subscription` |
+| `internal/subscribe` | 订阅存储、每集状态、定时搜索、RSS 检查（`rss.go`）、自动订阅新番与守卫（`auto.go`） | MP 订阅 + RSS、自动订阅助手、插件订阅守卫 |
+| `internal/testfake` | 测试用的 Prowlarr / TMDb / 115 / OpenList / qBittorrent / Bangumi 假服务 | — |
 | `internal/catalog` | 在线源目录与解析播放 | `server/src/catalog/*`、`egress.ts` |
 | `internal/updates`、`internal/images` | Expo OTA、图片代理与缓存 | `updates.ts`、`images.ts` |
 | `internal/web` | 内置 Web 界面、`/emby/*` 反代、Emby 管理接口 `/v1/embyadmin/*` | 新增 |
 | `internal/server` | `/v1` 核心路由（概览、媒体、发现、搜索、入库、订阅、Emby、健康、统计、反馈、日志…） | `server.ts` |
 
+不再依赖 MoviePilot：每一项原来的依赖换成了什么、去掉和新增的配置、还没移植的插件功能，见 [docs/moviepilot-removal.md](docs/moviepilot-removal.md)。
+
 ## 数据
 
-`$DATA_DIR/mediahub.db`（SQLite，WAL）：集合 `tasks`（以 info hash 为键，字段沿用插件任务结构）、`subs`、`blacklist`、`settings`；表 `events`（每个任务最近 60 条）。`$DATA_DIR` 下还有沿用 Node 版的文件：`stats/`、`events/`（埋点）、`logs/`、`feedback/`、`cache-control.json`、`app-config.json`，所以可以直接把旧的 DATA_DIR 挂进来。
+`$DATA_DIR/mediahub.db`（SQLite，WAL）：集合 `tasks`（以 info hash 为键，字段沿用插件任务结构）、`subs`、`subs_ended`（删除或完成过的订阅，自动订阅不再加回来）、`blacklist`、`settings`；表 `events`（每个任务最近 60 条）。`$DATA_DIR` 下还有沿用 Node 版的文件：`stats/`、`events/`（埋点）、`logs/`、`feedback/`、`cache-control.json`、`app-config.json`，所以可以直接把旧的 DATA_DIR 挂进来。
 
 ## 分阶段
 
@@ -56,10 +59,11 @@ docker build -t mediahub-go .
 
 `deploy/compose.test.yml` 是一套自带 Emby + OpenList 的隔离测试栈（只绑 127.0.0.1）：`cd deploy && docker compose -p mhgo -f compose.test.yml --env-file test.env up -d --build`，`test.env` 至少要有 `APP_TOKEN`、`ADMIN_TOKEN`、`OPENLIST_PASS`、`EMBY_USER/EMBY_PASS`、`EMBY_API_KEY`。
 
-接入整套部署（`deploy/compose/`）时，用这个镜像替换 `mediahub` 和 `moviepilot` 两个服务；OpenList、Emby、go-emby2openlist、网关、qBittorrent、FlareSolverr 照旧，服务名用默认的 `openlist`、`emby`、`qbittorrent`、`flaresolverr`。`EMBY_PLAY_URL` 指向 go-emby2openlist，网页端播放就走 302。
+接入整套部署（`deploy/compose/`）时，用这个镜像替换 `mediahub` 和 `moviepilot` 两个服务（MoviePilot 容器、镜像和 `MP_API_KEY` 都不再需要）；OpenList、Emby、go-emby2openlist、网关、qBittorrent、FlareSolverr 照旧。在同一个 compose 网络里，`*_URL` 可以用服务名（`http://openlist:5244`、`http://emby:8096`、`http://qbittorrent:8080`）；用主机网络（`network_mode: host`）运行时服务名解析不了，每个 `*_URL` 都要写成本机能访问的地址（如 `http://127.0.0.1:5244`）。`FLARESOLVERR_URL` 没有默认值，不填就是未配置（系统状态会提示）。`EMBY_PLAY_URL` 指向 go-emby2openlist，网页端播放就走 302。
 
 ## 已验证 / 未验证
 
 - 已验证（隔离测试栈：真实 Emby 4.10 + OpenList 4.2，本地存储模拟 115）：服务启动、令牌鉴权、Emby 事件连接；`/v1/emby/*`（库、最新、条目、媒体信息、扫描）、`/v1/drive/list`、`/v1/openlist`、`/v1/overview`、`/v1/stats`、`/v1/health`、`/v1/system/status`、`/v1/pipeline`、`/v1/blacklist`、`/v1/history`、`/v1/subscriptions`、`/v1/sources`、`/v1/catalog`、`/admin/config`、OTA manifest；关键词资源搜索（SSE，Nyaa / AnimeTosho / Mikan / 动漫花园）；TMDb（作品搜索、详情、发现、人物、智能搜索、订阅新建 / 详情 / 取消、入库计划试跑）。
 - Web 界面（`web/`，Vue）：在桌面 1440×900 和手机 375×812 下逐页点过全部页面，控制台无报错；经 `/emby/Videos` 直接播放 strm；把每个请求人为延迟 1.5 秒，用浏览器的布局偏移接口测得各页累计偏移为 0（桌面仪表盘约 0.003）；`capacitor://localhost` 的预检通过。iOS 壳（Xcode 工程、IPA）还没有做。
-- 未验证（测试环境没有对应账号）：115 离线提交与跟踪、qBittorrent 缓冲、Prowlarr 索引器、FlareSolverr 出口。这些路径有单元测试覆盖的部分（集数解析、步骤/状态、字幕解码），但没有对真服务跑过。
+- 用假服务测过（`internal/testfake`，`go test ./...`）：经 Prowlarr 搜索与选片、提交 115 离线 → OpenList 写 strm、115 失败转 qBittorrent 缓冲 → 复制到 115 → strm、改为另一部、订阅搜索提交、RSS 命中订阅、自动订阅新番及各项守卫、系统状态各行。
+- 未对真服务验证（测试环境没有对应账号）：115 离线提交与跟踪、qBittorrent 缓冲、Prowlarr 索引器（包括空关键词取 RSS）、Bangumi 每日放送、FlareSolverr 出口。

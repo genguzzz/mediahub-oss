@@ -93,7 +93,7 @@ How it plays, and why (measured against a 115 strm library):
 | 作品页 | `#/media/{type}/{id}` | `/v1/media/{type}/{id}`, `/…/related`. 订阅 → `POST /v1/subscriptions`. 自动入库 → `POST /v1/ingest/auto`, polled through `/v1/ingest/auto/{job}` |
 | 搜索 | `#/search?q=` | `/v1/media/search`. The top bar has the same search in a popover (`/` focuses it) |
 | 资源搜索 | `#/resources?tmdbid&type&season&title` (smart) or `?kw=&src=` (raw) | SSE `/v1/search/stream`, `POST /v1/search/stream/more`, `/v1/sources`. A row opens a dialog that calls `POST /v1/ingest` with `dryRun:true` first, then the real submit |
-| 订阅 | `#/subscribe?type&id=` (`#/subscribe/{id}` redirects) | `/v1/subscriptions`, `/v1/subscriptions/{id}`, `POST …/{id}/search`, `DELETE …/{id}` |
+| 订阅 | `#/subscribe?type&id=` (`#/subscribe/{id}` redirects) | `/v1/subscriptions`, `/v1/subscriptions/{id}`, `POST …/{id}/search`, `DELETE …/{id}`; the strip under the tabs shows `/v1/subscriptions/status` (last RSS check, last auto-subscribe run and what it skipped) with 检查 RSS (`POST …/rss/run`) and 运行自动订阅 (`POST …/auto/run`, only when `AUTO_SUBSCRIBE` is set) |
 | 入库任务 | `#/tasks?f=&hash=` | `/v1/pipeline` (every 5 s while visible), `…/{hash}/events`, `/files`, `/candidates`, `/reselect`, `/retry {mode}`, `/cancel`, `/delete {files}`, `POST /v1/pipeline/run`; 黑名单 tab: `/v1/blacklist`, `POST /v1/blacklist/remove` |
 | 下载器 | `#/downloads?t=115\|qb\|openlist` | `/v1/offline` (15 s), `POST /v1/offline/delete`; `/v1/qb?filter=` (5 s), `POST /v1/qb/action`; `/v1/openlist` (10 s) |
 | Emby 管理 | `#/admin/{overview,libraries,users,tasks,log}` | `/v1/embyadmin/*` (tasks poll every 2 s while one is running) |
