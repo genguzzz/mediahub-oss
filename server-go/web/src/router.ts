@@ -1,6 +1,7 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import Home from './views/Home.vue'
 import { isAdmin, store } from './store'
+import { scrollBehavior } from './nav'
 
 // Hash history: the Go server serves index.html only at /, and the iOS app loads it from its own origin.
 // Paths match the old UI's hashes, so links such as #/tasks?hash=… keep working.
@@ -30,7 +31,7 @@ export const router = createRouter({
     { path: '/settings', component: () => import('./views/Settings.vue'), meta: { title: '设置' } },
     { path: '/:rest(.*)*', component: () => import('./views/NotFound.vue'), meta: { title: '没有这个页面' } },
   ],
-  scrollBehavior: (_to, _from, saved) => saved || { top: 0 },
+  scrollBehavior,
 })
 
 // Pages marked admin (ingest, tasks, downloaders, health, Emby 管理) are for administrators; the server refuses

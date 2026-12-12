@@ -8,6 +8,7 @@ import Segmented from '../components/ui/Segmented.vue'
 import Empty from '../components/ui/Empty.vue'
 import ErrorBox from '../components/ui/ErrorBox.vue'
 import { api, errText, type MediaBrief } from '../api'
+import { pageKey } from '../nav'
 
 /** 探索: TMDb discover grid with chip filters (类型, 风格, 平台, 排序) kept in the URL; loads more on scroll. */
 const route = useRoute()
@@ -50,7 +51,7 @@ async function more() {
   } catch (e) { if (my === seq) err.value = errText(e) } finally { if (my === seq) busy.value = false }
 }
 function reset() { seq++; items.value = []; page.value = 0; done.value = false; busy.value = false; err.value = ''; more() }
-watch(() => route.query, reset, { immediate: true })
+watch(pageKey(() => route.fullPath), reset, { immediate: true })
 
 const sentinel = ref<HTMLElement>()
 let io: IntersectionObserver | null = null

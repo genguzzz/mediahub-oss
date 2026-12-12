@@ -13,6 +13,7 @@ import NavDrawer from './components/NavDrawer.vue'
 import Loading from './components/ui/Loading.vue'
 import { store, resume, setTheme, startTaskBadge, loadSubs, isAdmin, signOut, toast } from './store'
 import { THEMES } from './theme'
+import { KEEP, routeLeaving, routeLeft } from './nav'
 
 // admin: only for administrators (Emby administrators and the access token); other accounts watch and browse.
 const allPrimary = [
@@ -59,10 +60,12 @@ async function logout() {
 <template>
   <Loading v-if="store.checking" text="正在连接影库" />
   <Login v-else-if="!store.authed" />
-  <RouterView v-else-if="route.meta.bare" v-slot="{ Component }">
+  <template v-else>
+  <RouterView v-if="route.meta.bare" v-slot="{ Component }">
     <Transition name="route" mode="out-in"><component :is="Component" :key="route.path" /></Transition>
   </RouterView>
-  <div v-else class="shell">
+  <!-- hidden, not removed, while the player is open, so the kept-alive pages survive it (nav.ts KEEP) -->
+  <div v-show="!route.meta.bare" class="shell">
     <header>
       <RouterLink to="/home" class="brand"><img src="/web/icon.svg" width="37" height="37" alt="" />影库</RouterLink>
       <nav aria-label="主导航">
@@ -113,10 +116,13 @@ async function logout() {
     </header>
     <main>
       <RouterView v-slot="{ Component }">
-        <Transition name="route" mode="out-in"><component :is="Component" v-if="!route.meta.admin || isAdmin()" :key="route.meta.keyFull ? route.fullPath : route.path" /></Transition>
+        <Transition name="route" mode="out-in" @before-leave="routeLeaving" @after-leave="routeLeft" @leave-cancelled="routeLeft">
+          <KeepAlive :include="KEEP" :max="10"><component :is="Component" v-if="!route.meta.bare && (!route.meta.admin || isAdmin())" :key="route.meta.keyFull ? route.fullPath : route.path" /></KeepAlive>
+        </Transition>
       </RouterView>
     </main>
   </div>
+  </template>
   <NavDrawer v-model:open="drawer" :groups="groups" :is-on="isOn" :badge="badge" />
   <Toasts /><ConfirmHost /><SeasonPicker />
 </template>

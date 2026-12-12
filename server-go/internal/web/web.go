@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -21,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/genguzzz/mediahub-oss/server-go/internal/config"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/emby"
@@ -48,7 +51,10 @@ func Register(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 		h.Set("cache-control", "no-cache")
 		h.Set("x-content-type-options", "nosniff")
 		h.Set("referrer-policy", "no-referrer")
-		_, _ = w.Write(b)
+		// no-cache revalidates on every start; the ETag makes that a 304 until a new build
+		sum := sha256.Sum256(b)
+		h.Set("etag", `"`+hex.EncodeToString(sum[:8])+`"`)
+		http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(b))
 	}
 	// dist/index.html plus dist/web/{assets,icon.svg}: /web/... maps to the same path inside dist.
 	static := http.FileServer(http.FS(files))

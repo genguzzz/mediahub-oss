@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Play, Info, Star, Clapperboard, Library } from 'lucide-vue-next'
 import { embyImg, type EmbyBrief, type MediaBrief } from '../api'
 import { mediaUrl } from '../native'
@@ -37,6 +37,8 @@ let timer = 0
 const arm = () => { clearInterval(timer); timer = window.setInterval(() => { if (shown.value && !paused.value && !document.hidden && slides.value.length > 1) move(1) }, 8000) }
 watch(index, arm)
 onMounted(arm)
+onActivated(arm) // the home page is kept alive: it stays on its slide while hidden
+onDeactivated(() => clearInterval(timer))
 onUnmounted(() => clearInterval(timer))
 let touch = 0
 function swipe(e: TouchEvent) {

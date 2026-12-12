@@ -1,6 +1,7 @@
 import { reactive } from 'vue'
 import { api, post, errText, getToken, setToken, setUnauthorizedHandler, setServices, type Me, type Services, type Overview, type Subscription } from './api'
 import { isNative } from './native'
+import { dropLoaded } from './composables/load'
 import { applyTheme, savedTheme, type ThemeId } from './theme'
 
 /** App-wide state: sign-in, preferences, toasts, the confirm dialog and a few shared lookups. */
@@ -77,6 +78,7 @@ export async function signInAccount(body: { username: string; password: string; 
 }
 
 function clearLocal(message: string) {
+  dropLoaded()
   setToken('')
   setServices()
   store.me = null

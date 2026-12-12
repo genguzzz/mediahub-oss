@@ -11,7 +11,7 @@ import Empty from '../components/ui/Empty.vue'
 import ErrorBox from '../components/ui/ErrorBox.vue'
 import Modal from '../components/ui/Modal.vue'
 import { api, post, errText, type SubDetail, type SubJobs, type Subscription } from '../api'
-import { useLoad } from '../composables/load'
+import { useGet } from '../composables/load'
 import { mediaUrl } from '../native'
 import { attempt, confirm, loadSubs, toast } from '../store'
 import { resourcesLink } from '../actions'
@@ -20,7 +20,7 @@ import { ago } from '../fmt'
 /** 订阅: card grid with progress (已入库 / 共 N 集), state, actions; ?id= opens the per-episode detail. */
 const route = useRoute()
 const router = useRouter()
-const list = useLoad(() => api<{ items: Subscription[] }>('/v1/subscriptions', { timeoutMs: 45000 }))
+const list = useGet<{ items: Subscription[] }>(() => '/v1/subscriptions', { timeoutMs: 45000 })
 const kind = ref<'all' | 'tv' | 'movie'>((route.query.type as any) || 'all')
 const name = ref('')
 const sort = ref('default')
@@ -33,7 +33,7 @@ const shown = computed(() => {
   return l
 })
 // background jobs: RSS check and the auto-subscribe helper
-const jobs = useLoad(() => api<SubJobs>('/v1/subscriptions/status'))
+const jobs = useGet<SubJobs>(() => '/v1/subscriptions/status')
 const rssLine = computed(() => {
   const r = jobs.data.value?.rss
   if (!r) return ''

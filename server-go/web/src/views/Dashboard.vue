@@ -11,20 +11,20 @@ import Empty from '../components/ui/Empty.vue'
 import Meter from '../components/ui/Meter.vue'
 import StepBar from '../components/ui/StepBar.vue'
 import SlideRow from '../components/ui/SlideRow.vue'
-import { api, type EmbyBrief, type Health, type Overview, type Pipeline, type Session, type Stats } from '../api'
-import { useLoad } from '../composables/load'
+import { type EmbyBrief, type Health, type Overview, type Pipeline, type Session, type Stats } from '../api'
+import { useGet } from '../composables/load'
 import { store } from '../store'
 import { speed, tb, ago } from '../fmt'
 
 const adult = () => (store.adult ? '&adult=1' : '')
-const resume = useLoad(() => api<{ items: EmbyBrief[] }>(`/v1/emby/played?kind=resume&limit=20${adult()}`))
-const latest = useLoad(() => api<{ items: EmbyBrief[] }>(`/v1/emby/latest?limit=24${adult()}`))
-const stats = useLoad(() => api<Stats>('/v1/stats', { timeoutMs: 30000 }))
-const days = useLoad(() => api<{ days: (Stats & { day: string })[] }>('/v1/stats/days'))
-const ov = useLoad(() => api<Overview>('/v1/overview', { timeoutMs: 45000 }), { every: 30000 })
-const pipe = useLoad(() => api<Pipeline>('/v1/pipeline?limit=40', { timeoutMs: 45000 }), { every: 30000 })
-const sessions = useLoad(() => api<{ sessions: Session[] }>('/v1/embyadmin/sessions'), { every: 30000 })
-const health = useLoad(() => api<Health>('/v1/health'))
+const resume = useGet<{ items: EmbyBrief[] }>(() => `/v1/emby/played?kind=resume&limit=20${adult()}`)
+const latest = useGet<{ items: EmbyBrief[] }>(() => `/v1/emby/latest?limit=24${adult()}`)
+const stats = useGet<Stats>(() => '/v1/stats', { timeoutMs: 30000 })
+const days = useGet<{ days: (Stats & { day: string })[] }>(() => '/v1/stats/days')
+const ov = useGet<Overview>(() => '/v1/overview', { timeoutMs: 45000 }, { every: 30000 })
+const pipe = useGet<Pipeline>(() => '/v1/pipeline?limit=40', { timeoutMs: 45000 }, { every: 30000 })
+const sessions = useGet<{ sessions: Session[] }>(() => '/v1/embyadmin/sessions', {}, { every: 30000 })
+const health = useGet<Health>(() => '/v1/health')
 
 const libs = computed(() => (stats.data.value?.libraries || []).filter(l => store.adult || !l.adult))
 const sum = (k: 'movies' | 'series' | 'episodes' | 'new7d') => libs.value.reduce((a, l) => a + (l[k] || 0), 0)

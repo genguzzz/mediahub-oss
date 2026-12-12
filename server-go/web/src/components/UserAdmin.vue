@@ -7,7 +7,7 @@ import Modal from './ui/Modal.vue'
 import Loading from './ui/Loading.vue'
 import Switch from './ui/Switch.vue'
 import { api, post, errText, type EmbyUser } from '../api'
-import { useLoad } from '../composables/load'
+import { useGet } from '../composables/load'
 import { attempt, confirm, toast, store } from '../store'
 import { ago } from '../fmt'
 
@@ -15,7 +15,7 @@ import { ago } from '../fmt'
  * Emby 管理 → 用户. A web account is the Emby account: 新建用户 creates one (policy from the template user),
  * 删除 deletes it in Emby (with its watch history) and signs it out everywhere.
  */
-const users = useLoad(() => api<{ users: EmbyUser[] }>('/v1/embyadmin/users'))
+const users = useGet<{ users: EmbyUser[] }>(() => '/v1/embyadmin/users')
 const isSelf = (u: EmbyUser) => store.me?.kind === 'emby' && store.me.id === u.id
 
 // 新建用户

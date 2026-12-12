@@ -8,8 +8,9 @@ import Empty from '../components/ui/Empty.vue'
 import ErrorBox from '../components/ui/ErrorBox.vue'
 import SearchInput from '../components/ui/SearchInput.vue'
 import Select from '../components/ui/Select.vue'
-import { api, errText, type EmbyBrief } from '../api'
-import { useLoad } from '../composables/load'
+import { type EmbyBrief } from '../api'
+import { useGet } from '../composables/load'
+import { pageKey } from '../nav'
 import { store } from '../store'
 
 /** 媒体库: library tiles → paged poster grid (/v1/emby/items) with search and sort. Item page is LibraryItem. */
@@ -19,7 +20,7 @@ const router = useRouter()
 const PAGE = 48
 const SORTS = [{ value: 'added', label: '添加时间' }, { value: 'name', label: '名称' }, { value: 'year', label: '年份' }]
 
-const views = useLoad(() => api<{ views: { id: string; name: string; adult?: boolean; type?: string }[] }>('/v1/emby/views'))
+const views = useGet<{ views: { id: string; name: string; adult?: boolean; type?: string }[] }>(() => '/v1/emby/views')
 const shownViews = computed(() => (views.data.value?.views || []).filter(v => store.adult || !v.adult))
 
 const sort = computed(() => String(route.query.sort || 'added'))
@@ -39,27 +40,17 @@ function go(o: { view?: string; sort?: string; q?: string; start?: number }) {
 }
 
 const favorites = computed(() => route.query.favorites === '1')
-let serial = 0
-const items = ref<{ items: EmbyBrief[]; total: number } | null>(null)
-const err = ref('')
-const loading = ref(false)
-async function load() {
-  const seq = ++serial
-  loading.value = true
-  err.value = ''
+// The grid's request, kept while the page is hidden (pageKey); answers are cached by URL (useGet).
+const itemsUrl = pageKey(() => {
   const p = new URLSearchParams({ sort: sort.value, start: String(start.value), limit: String(PAGE) })
-  if (favorites.value) p.set('favorites','1')
+  if (favorites.value) p.set('favorites', '1')
   if (props.view) p.set('parent', props.view)
   if (q.value) p.set('q', q.value)
   if (!store.adult) p.set('noAdult', '1')
-  try {
-    const result = await api<{ items: EmbyBrief[]; total: number }>(`/v1/emby/items?${p}`)
-    if (seq === serial) items.value = result
-  } catch (e) {
-    if (seq === serial) { err.value = errText(e); items.value = null }
-  } finally { if (seq === serial) loading.value = false }
-}
-watch(() => route.fullPath, load, { immediate: true })
+  return `/v1/emby/items?${p}`
+})
+const list = useGet<{ items: EmbyBrief[]; total: number }>(() => itemsUrl.value)
+const items = list.data, err = list.error, load = list.reload
 const pages = computed(() => Math.ceil((items.value?.total || 0) / PAGE))
 const cur = computed(() => Math.floor(start.value / PAGE))
 const sortModel = computed({ get: () => sort.value, set: (v: string) => go({ sort: v }) })
@@ -89,7 +80,7 @@ const sortModel = computed({ get: () => sort.value, set: (v: string) => go({ sor
     <div v-else-if="!items && !err" class="posters"><PosterCard v-for="i in 18" :key="i" skeleton /></div>
     <Empty v-else-if="items && !items.items.length" :icon="SearchX" :text="q ? '没有匹配的条目' : favorites ? '还没有收藏' : '这个媒体库是空的'" />
     <template v-else-if="items">
-      <div class="posters" :class="{ dim: loading }">
+      <div class="posters">
         <EmbyCard v-for="it in items.items" :key="it.id" :it="it" :sub="[it.year, it.count != null && it.type === 'Series' ? `${it.count} 集` : ''].filter(Boolean).join(' · ')" />
       </div>
       <div v-if="pages > 1" class="pager">
@@ -106,7 +97,6 @@ const sortModel = computed({ get: () => sort.value, set: (v: string) => go({ sor
 .tile { flex:none;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--bg-1);padding:10px 18px;border-radius: 24px;color:var(--text-2);cursor:pointer }
 .tile:hover,.tile.on { color:var(--accent-ink);background:var(--accent-bg);border-color:color-mix(in srgb,var(--accent) 30%,transparent) }
 .fav { margin-left:auto }
-.posters.dim { opacity: .55; transition: opacity .2s; }
 .pager { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 8px; }
 @media (max-width: 600px) { .tile { padding:8px 13px } .page-head form {flex-basis:54%}.page-head form :deep(> *) {width:100%} }
 </style>

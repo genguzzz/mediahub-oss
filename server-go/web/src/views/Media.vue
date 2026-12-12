@@ -8,7 +8,7 @@ import Empty from '../components/ui/Empty.vue'
 import SlideRow from '../components/ui/SlideRow.vue'
 import MediaCard from '../components/MediaCard.vue'
 import { api, post, errText, type MediaDetail, type MediaRelated } from '../api'
-import { useLoad } from '../composables/load'
+import { useGet } from '../composables/load'
 import { mediaUrl } from '../native'
 import { confirm, toast, isAdmin } from '../store'
 import { pickSeason, resourcesLink, subscribe } from '../actions'
@@ -17,8 +17,8 @@ import { vote } from '../fmt'
 /** TMDb work page: hero, seasons with per-season library state, cast, related; 订阅 / 搜索资源 / 自动入库. */
 const props = defineProps<{ type: string; id: string }>()
 const router = useRouter()
-const d = useLoad(() => api<MediaDetail>(`/v1/media/${props.type}/${props.id}`, { timeoutMs: 45000 }))
-const rel = useLoad(() => api<MediaRelated>(`/v1/media/${props.type}/${props.id}/related`, { timeoutMs: 45000 }))
+const d = useGet<MediaDetail>(() => `/v1/media/${props.type}/${props.id}`, { timeoutMs: 45000 })
+const rel = useGet<MediaRelated>(() => `/v1/media/${props.type}/${props.id}/related`, { timeoutMs: 45000 })
 const m = computed(() => d.data.value?.media)
 const status = computed(() => {
   const raw = m.value?.status || ''
