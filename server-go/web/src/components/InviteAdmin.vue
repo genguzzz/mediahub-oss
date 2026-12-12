@@ -5,12 +5,12 @@ import Empty from './ui/Empty.vue'
 import ErrorBox from './ui/ErrorBox.vue'
 import Modal from './ui/Modal.vue'
 import { api, post, type Invite } from '../api'
-import { useLoad } from '../composables/load'
+import { useGet } from '../composables/load'
 import { attempt, confirm, toast } from '../store'
 import { date } from '../fmt'
 
 /** Emby 管理 → 邀请码: codes for 使用邀请码注册 on the login page; uses, expiry, revoke, who used each. */
-const invites = useLoad(() => api<{ invites: Invite[] }>('/v1/invites'))
+const invites = useGet<{ invites: Invite[] }>(() => '/v1/invites')
 const STATE: Record<Invite['state'], [string, string]> = { active: ['可用', 'good'], used: ['已用完', ''], expired: ['已过期', 'warn'], revoked: ['已撤销', 'bad'] }
 
 const creating = ref(false)

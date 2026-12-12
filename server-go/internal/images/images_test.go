@@ -54,7 +54,7 @@ func TestTMDBRouteAndCache(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/img/tmdb/w342/abc.jpg", nil))
-		if rec.Code != 200 || rec.Body.String() != "JPEG" || rec.Header().Get("cache-control") != "private, max-age=2592000" || rec.Header().Get("content-type") != "image/jpeg" {
+		if rec.Code != 200 || rec.Body.String() != "JPEG" || rec.Header().Get("cache-control") != "private, max-age=31536000, immutable" || rec.Header().Get("content-type") != "image/jpeg" {
 			t.Fatalf("got %d %q %v", rec.Code, rec.Body, rec.Header())
 		}
 	}

@@ -762,7 +762,7 @@ function copyProblem() {
     <footer v-if="info && !err" class="bot" @click.stop>
       <Transition name="pop">
         <div v-if="autoMuted" class="resume">浏览器限制自动播放声音，当前为静音<span class="sep">·</span><button @click="unmute">开启声音</button></div>
-        <div v-if="resumed" class="resume">从 <b class="tnum">{{ fmt(resumed) }}</b> 继续播放<span class="sep">·</span><button @click="fromStart">从头播放</button></div>
+        <div v-else-if="resumed" class="resume">从 <b class="tnum">{{ fmt(resumed) }}</b> 继续播放<span class="sep">·</span><button @click="fromStart">从头播放</button></div>
       </Transition>
       <div class="seek">
         <div ref="bar" class="bar" @pointerdown="barDown" @pointermove="barMove" @pointerup="barUp" @pointerleave="hoverX = null">

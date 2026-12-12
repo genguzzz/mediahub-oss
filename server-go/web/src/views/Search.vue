@@ -9,23 +9,21 @@ import Img from '../components/ui/Img.vue'
 import Empty from '../components/ui/Empty.vue'
 import ErrorBox from '../components/ui/ErrorBox.vue'
 import SearchInput from '../components/ui/SearchInput.vue'
-import { api, errText, type MediaBrief, type Person } from '../api'
+import { type MediaBrief, type Person } from '../api'
+import { useGet } from '../composables/load'
 import { isAdmin } from '../store'
+import { pageKey } from '../nav'
 
 /** 搜索: TMDb works and people (/v1/media/search), plus the keyword resource search. */
 const route = useRoute()
 const router = useRouter()
 const q = computed(() => String(route.query.q || ''))
 const input = ref(q.value)
-const data = ref<{ items: MediaBrief[]; people: Person[] } | null>(null)
-const err = ref('')
-const busy = ref(false)
-async function load() {
-  if (!q.value) { data.value = null; return }
-  busy.value = true; err.value = ''
-  try { data.value = await api(`/v1/media/search?q=${encodeURIComponent(q.value)}`) } catch (e) { err.value = errText(e) } finally { busy.value = false }
-}
-watch(q, v => { input.value = v; load() }, { immediate: true })
+// answers cached by URL (useGet); the query is kept while the page is hidden (pageKey)
+const shownQ = pageKey(() => q.value)
+const res = useGet<{ items: MediaBrief[]; people: Person[] }>(() => (shownQ.value ? `/v1/media/search?q=${encodeURIComponent(shownQ.value)}` : ''))
+const { data, error: err, loading: busy, reload: load } = res
+watch(shownQ, v => { input.value = v })
 const go = () => { if (input.value.trim()) router.push({ query: { q: input.value.trim() } }) }
 </script>
 

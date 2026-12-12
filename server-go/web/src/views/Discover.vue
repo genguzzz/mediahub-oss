@@ -8,17 +8,19 @@ import DiscoverRow from '../components/DiscoverRow.vue'
 import ErrorBox from '../components/ui/ErrorBox.vue'
 import Tabs from '../components/ui/Tabs.vue'
 import Empty from '../components/ui/Empty.vue'
-import { api, services } from '../api'
-import { useLoad } from '../composables/load'
+import { services } from '../api'
+import { useGet } from '../composables/load'
+import { pageKey } from '../nav'
 
 /** 推荐: /v1/discover sections grouped into tabs, one slide row per section. */
 const route = useRoute()
 const router = useRouter()
 const GROUP_NAME: Record<string, string> = { tmdb: 'TMDb', douban: '豆瓣', bangumi: 'Bangumi' }
-const d = useLoad(() => api<{ sections: { id: string; title: string; group?: string; ranked?: boolean }[] }>('/v1/discover'))
+const d = useGet<{ sections: { id: string; title: string; group?: string; ranked?: boolean }[] }>(() => '/v1/discover')
+const qg = pageKey(() => String(route.query.g || '')) // the tab, kept while the page is hidden
 const groups = computed(() => [...new Set((d.data.value?.sections || []).map(s => s.group || '其他'))])
 const g = computed({
-  get: () => String(route.query.g || groups.value[0] || ''),
+  get: () => qg.value || groups.value[0] || '',
   set: v => router.replace({ query: { g: v } }),
 })
 const sections = computed(() => (d.data.value?.sections || []).filter(s => (s.group || '其他') === g.value))
@@ -41,7 +43,7 @@ const sections = computed(() => (d.data.value?.sections || []).filter(s => (s.gr
         <DiscoverRow v-for="s in sections" :key="s.id" :id="s.id" :title="s.title" :ranked="s.ranked" />
       </div>
     </template>
-    <div v-else class="rows"><SlideRow v-for="i in 3" :key="i" :item-width="150"><template #head><div class="skel" style="height: 24px; width: 160px"></div></template><PosterCard v-for="j in 8" :key="j" skeleton /></SlideRow></div>
+    <div v-else class="rows"><SlideRow v-for="i in 3" :key="i" :item-width="150" skeleton><PosterCard v-for="j in 8" :key="j" skeleton /></SlideRow></div>
   </div>
 </template>
 

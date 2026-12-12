@@ -56,7 +56,7 @@ func main() {
 		slog.Warn("not configured (features using them answer 503)", "missing", strings.Join(miss, ", "))
 	}
 
-	srv := &http.Server{Addr: cfg.Host + ":" + cfg.Port, Handler: middleware(cfg, az, mux), ReadHeaderTimeout: 20 * time.Second}
+	srv := &http.Server{Addr: cfg.Host + ":" + cfg.Port, Handler: httpx.Gzip(middleware(cfg, az, mux)), ReadHeaderTimeout: 20 * time.Second}
 	go func() {
 		<-ctx.Done()
 		sctx, c := context.WithTimeout(context.Background(), 10*time.Second)

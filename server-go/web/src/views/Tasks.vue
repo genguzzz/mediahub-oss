@@ -8,7 +8,7 @@ import Tabs from '../components/ui/Tabs.vue'
 import Empty from '../components/ui/Empty.vue'
 import ErrorBox from '../components/ui/ErrorBox.vue'
 import { api, post, type AdultRow, type Pipeline, type Task } from '../api'
-import { useLoad } from '../composables/load'
+import { useGet } from '../composables/load'
 import { attempt, confirm, store, toast } from '../store'
 import { ago, date } from '../fmt'
 
@@ -23,7 +23,7 @@ const filter = computed<F>({
 const openSet = ref(new Set<string>(route.query.hash ? [String(route.query.hash)] : []))
 const toggle = (h: string) => { const s = new Set(openSet.value); s.has(h) ? s.delete(h) : s.add(h); openSet.value = s }
 
-const pipe = useLoad(() => api<Pipeline>('/v1/pipeline?limit=80', { timeoutMs: 45000 }), { every: 5000 })
+const pipe = useGet<Pipeline>(() => '/v1/pipeline?limit=80', { timeoutMs: 45000 }, { every: 5000 })
 const updated = ref('')
 watch(pipe.data, () => (updated.value = new Date().toLocaleTimeString()))
 const isDone = (t: Task) => t.status === 'done' && !t.failed

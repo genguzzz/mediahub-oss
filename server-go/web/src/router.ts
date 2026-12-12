@@ -1,6 +1,7 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import Home from './views/Home.vue'
 import { isAdmin, store } from './store'
+import { scrollBehavior } from './nav'
 
 // meta.key: pages whose address changes within them (媒体库's library, 管理's tab) keep one key, so switching
 // does not run the page transition over the title and tabs; only their content changes.
@@ -36,7 +37,7 @@ export const router = createRouter({
     { path: '/settings', component: () => import('./views/Settings.vue'), meta: { title: '设置' } },
     { path: '/:rest(.*)*', component: () => import('./views/NotFound.vue'), meta: { title: '没有这个页面' } },
   ],
-  scrollBehavior: (_to, _from, saved) => saved || { top: 0 },
+  scrollBehavior,
 })
 
 // Pages marked admin (ingest, tasks, 管理) are for administrators; the server refuses

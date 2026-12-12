@@ -385,7 +385,11 @@ func register(mux *http.ServeMux, s *service) {
 			return
 		}
 		width = (width + 99) / 100 * 100
-		send(w, s.embyImage(id, typ, width, tag), "private, max-age=604800")
+		cc := "private, max-age=604800"
+		if tag != "" {
+			cc = "private, max-age=31536000, immutable" // the tag changes with the image
+		}
+		send(w, s.embyImage(id, typ, width, tag), cc)
 	})
 
 	mux.HandleFunc("GET /v1/img/ext", func(w http.ResponseWriter, r *http.Request) {
@@ -403,6 +407,6 @@ func register(mux *http.ServeMux, s *service) {
 			httpx.WriteError(w, r, httpx.BadRequest(""))
 			return
 		}
-		send(w, s.tmdbImage(size, file), "private, max-age=2592000")
+		send(w, s.tmdbImage(size, file), "private, max-age=31536000, immutable") // TMDb file names change with the image
 	})
 }

@@ -4,12 +4,12 @@ import PosterCard from './PosterCard.vue'
 import MediaCard from './MediaCard.vue'
 import Empty from './ui/Empty.vue'
 import ErrorBox from './ui/ErrorBox.vue'
-import { api, type MediaBrief } from '../api'
-import { useLoad } from '../composables/load'
+import { type MediaBrief } from '../api'
+import { useGet } from '../composables/load'
 
 /** One /v1/discover section as a slide row; loads and fails on its own. */
 const props = defineProps<{ id: string; title: string; ranked?: boolean }>()
-const d = useLoad(() => api<{ items: MediaBrief[] }>(`/v1/discover/${props.id}?page=1`, { timeoutMs: 45000 }))
+const d = useGet<{ items: MediaBrief[] }>(() => `/v1/discover/${props.id}?page=1`, { timeoutMs: 45000 })
 </script>
 
 <template>
