@@ -23,7 +23,8 @@ export async function pickCjkFont(): Promise<{ name: string; data: Uint8Array } 
   return null
 }
 
-export async function renderAss(video: HTMLVideoElement, subUrl: string, fontUrls: string[], cjk: { name: string; data: Uint8Array }) {
+/** timeOffset: seconds added to the subtitle times (字幕时间偏移; JASSUB's own option runs the other way). */
+export async function renderAss(video: HTMLVideoElement, subUrl: string, fontUrls: string[], cjk: { name: string; data: Uint8Array }, timeOffset = 0) {
   const { default: JASSUB } = await import('jassub')
   const embedded = await Promise.allSettled(fontUrls.map(async u => {
     const r = await fetch(u)
@@ -32,7 +33,13 @@ export async function renderAss(video: HTMLVideoElement, subUrl: string, fontUrl
   }))
   embedded.forEach((r, i) => { if (r.status === 'rejected') console.warn('subtitle font', fontUrls[i].split('?')[0], r.reason) })
   const fonts = embedded.flatMap(r => (r.status === 'fulfilled' ? [r.value] : []))
-  const inst: JASSUBType = new JASSUB({ video, subUrl, fonts, availableFonts: { [cjk.name]: cjk.data }, defaultFont: cjk.name, queryFonts: false })
+  const inst: JASSUBType = new JASSUB({ video, subUrl, fonts, availableFonts: { [cjk.name]: cjk.data }, defaultFont: cjk.name, queryFonts: false, timeOffset: -timeOffset })
   await inst.ready
   return inst
+}
+
+/** Moves a running renderer's subtitles by offset seconds; repaint redraws the current frame (when paused). */
+export function setAssOffset(inst: JASSUBType, offset: number, repaint: boolean) {
+  inst.timeOffset = -offset
+  if (repaint && inst._lastDemandTime) inst._demandRender(true).catch(e => console.warn('ASS repaint after offset failed', e))
 }

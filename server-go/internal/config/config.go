@@ -59,6 +59,8 @@ type Config struct {
 
 	Policy string // optional JSON overriding the selection policy
 
+	AssrtToken string // optional: 射手网 (assrt.net) API token for online subtitles; never logged
+
 	SubscribeEvery int      // minutes between full searches of every running subscription (0 = off)
 	RSSEvery       int      // minutes between RSS checks of the release feeds (0 = off)
 	AutoSubscribe  string   // "bangumi" = subscribe this season's new anime once a day; "" = off
@@ -115,6 +117,7 @@ func Load() (*Config, error) {
 	c.OpenListPublic = strings.TrimRight(env("OPENLIST_PUBLIC", c.OpenListURL), "/")
 	c.EmbyPlayURL = strings.TrimRight(env("EMBY_PLAY_URL", c.EmbyURL), "/")
 	c.BufferMaxGB, _ = strconv.ParseFloat(env("BUFFER_MAX_GB", "20"), 64)
+	c.AssrtToken = strings.TrimSpace(os.Getenv("ASSRT_TOKEN"))
 	c.SubscribeEvery, _ = strconv.Atoi(env("SUBSCRIBE_EVERY_MIN", "240"))
 	c.RSSEvery, _ = strconv.Atoi(env("RSS_EVERY_MIN", "30"))
 	c.AutoSubscribe = strings.ToLower(strings.TrimSpace(os.Getenv("AUTO_SUBSCRIBE")))

@@ -19,6 +19,7 @@ import (
 	"github.com/genguzzz/mediahub-oss/server-go/internal/search"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/store"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/subscribe"
+	"github.com/genguzzz/mediahub-oss/server-go/internal/subsearch"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/tmdb"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/updates"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/web"
@@ -37,6 +38,7 @@ type S struct {
 	Search *search.Engine
 	Pipe   *pipeline.Pipeline
 	Subs   *subscribe.Manager
+	Online *subsearch.Client // online subtitles (迅雷, 射手网, sub_share)
 }
 
 // Policy: the selection policy (settings.policy merged over the default; POLICY env as the base).
@@ -57,6 +59,7 @@ func Register(ctx context.Context, mux *http.ServeMux, cfg *config.Config, st *s
 		TMDb: tmdb.New(cfg.TMDBURL, cfg.TMDBKey, cfg.TMDBLang),
 	}
 	indexer.SetProxy(cfg.IndexProxy)
+	s.Online = subsearch.New(cfg.AssrtToken)
 	s.Search = search.New(search.Deps{Prowlarr: s.Prow, TMDb: s.TMDb, Policy: s.Policy, Have: s.have})
 	s.Pipe = pipeline.New(pipeline.Deps{Cfg: cfg, St: st, Emby: em, OL: s.OL, C115: s.C115, QB: s.QB, Policy: s.Policy})
 	s.Subs = subscribe.New(subscribe.Deps{St: st, TMDb: s.TMDb, Search: s.Search, Pipe: s.Pipe, Have: s.have, Every: cfg.SubscribeEvery,

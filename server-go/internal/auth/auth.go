@@ -279,6 +279,7 @@ var userRoutes = []route{
 	{"GET", regexp.MustCompile(`^/v1/embyadmin/stream/\w+/link$`)},
 	{"POST", regexp.MustCompile(`^/v1/embyadmin/playing$`)},
 	{"GET", regexp.MustCompile(`^/v1/remux/(open|play)/\w+$`)},
+	{"GET", regexp.MustCompile(`^/v1/subs/(list|file|files|search|read)$`)},
 	{"GET", regexp.MustCompile(`^/v1/img/`)},
 	{"GET", regexp.MustCompile(`^/v1/(media|tmdb|discover)/`)},
 	{"GET", regexp.MustCompile(`^/v1/(discover|reviews)$`)},
