@@ -3,11 +3,12 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   ArrowLeft, Play, Pause, RotateCcw, RotateCw, Volume2, Volume1, VolumeX, Maximize, Minimize, PictureInPicture2,
-  Captions, Gauge, SlidersHorizontal, SkipForward, Check, LoaderCircle, ListVideo,
+  Captions, Gauge, SlidersHorizontal, SkipForward, Check, LoaderCircle, ListVideo, CircleAlert, Copy,
 } from 'lucide-vue-next'
 import type HlsType from 'hls.js'
 import type JASSUBType from 'jassub'
 import { api, post, getToken, errText, embyImg } from '../api'
+import { toast } from '../store'
 import { apiUrl, mediaUrl } from '../native'
 import { takeLink, warmLink } from '../player/warm'
 import Img from '../components/ui/Img.vue'
@@ -36,8 +37,11 @@ const IMAGE_SUBS = new Set(['pgssub', 'pgs', 'dvdsub', 'dvbsub', 'hdmv_pgs_subti
 const root = ref<HTMLElement>()
 const video = ref<HTMLVideoElement>()
 const info = ref<any>(null)
-const err = ref('')
-const fatal = ref('')
+// A problem shown over the video: a short title, the technical detail (selectable and copyable), and what can
+// be done. err: the item couldn't be opened (retry reloads the page); fatal: playback failed (reconnect).
+type Problem = { title: string; detail?: string; fix?: 'transcode' }
+const err = ref<Problem | null>(null)
+const fatal = ref<Problem | null>(null)
 // Resume like Netflix: play from the saved position at once and offer 从头播放 in a quiet line above the
 // progress bar, which goes away after 8 s or once the user seeks.
 const resumed = ref(0)
@@ -204,7 +208,7 @@ function teardown() {
 async function load(at: number) {
   teardown()
   const v = video.value!
-  fatal.value = ''
+  fatal.value = null
   waiting.value = true
   target.value = null
   const s = src.value
@@ -216,7 +220,7 @@ async function load(at: number) {
     // Resolve the 115 link once and play from the CDN itself, so seeks don't go back through the gateway.
     const ask = srcIdx.value === 0 && firstLink ? firstLink : api<{ url: string }>(`/v1/embyadmin/stream/${encodeURIComponent(it.value.id)}/link?source=${encodeURIComponent(s.Id)}`, { timeoutMs: 30000 })
     firstLink = null
-    const link = await ask.catch(e => { fatal.value = `未能获取播放地址：${errText(e)}`; return null })
+    const link = await ask.catch(e => { fatal.value = { title: '未能获取播放地址', detail: errText(e) }; return null })
     mark('link')
     if (!alive || !link) return
     // #t= makes the element start there: no first read at 0 followed by a seek.
@@ -225,14 +229,14 @@ async function load(at: number) {
     hlsSession = `web${Date.now()}`
     const path = mediaUrl(hlsPath(it.value.id, s, r, hlsSession, DEVICE_ID))
     let Hls: typeof HlsType | null = null
-    try { Hls = (await import('hls.js')).default } catch (e) { fatal.value = `未能加载播放组件：${errText(e)}`; return }
+    try { Hls = (await import('hls.js')).default } catch (e) { fatal.value = { title: '未能加载播放组件', detail: errText(e) }; return }
     if (!alive) return
     if (Hls.isSupported()) {
       hls = new Hls({ startPosition: at, maxBufferLength: 30, backBufferLength: 30 })
       hls.on(Hls.Events.ERROR, (_e, d) => {
         if (!d.fatal) return
         console.warn('hls fatal', d.details)
-        fatal.value = `转码播放出错（${d.details}）`
+        fatal.value = { title: '转码播放出错', detail: String(d.details) }
         stopHls()
       })
       hls.loadSource(path)
@@ -240,7 +244,7 @@ async function load(at: number) {
     } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
       v.src = path
       if (at > 0) v.addEventListener('loadedmetadata', () => rawSeek(v, at), { once: true })
-    } else { fatal.value = '这个浏览器不支持转码播放（HLS）'; return }
+    } else { fatal.value = { title: '这个浏览器不支持转码播放', detail: '需要 HLS 支持（Media Source Extensions）。' }; return }
   }
   v.playbackRate = rate.value
   start(v)
@@ -437,7 +441,7 @@ const stallTimer = window.setInterval(() => {
   if (!el || fatal.value || plan.value.kind !== 'direct' || !el.getAttribute('src')) return
   if (waiting.value && !el.paused && Date.now() - lastData > 12000) {
     console.warn('direct play stalled', { t: realTime(el), ready: el.readyState, net: el.networkState })
-    fatal.value = '115 未返回数据，链接可能已失效或被限流。重新连接将获取新的链接。'
+    fatal.value = { title: '115 未返回数据', detail: '12 秒内没有收到视频数据，链接可能已失效或被限流。重新连接将获取新的链接。' }
   }
 }, 2000)
 function onTime() {
@@ -471,13 +475,30 @@ function onEnded() {
     upNextTimer = window.setInterval(() => { if (--upNext.value <= 0) { clearInterval(upNextTimer); playNext() } }, 1000)
   }
 }
+let lastDecodeRecover = 0
 function onError() {
   const el = v()
   if (!el.error || hls) return
   waiting.value = false
-  fatal.value = plan.value.kind === 'direct'
-    ? `未能直接播放（${el.error.message || el.error.code}）。115 链接可能已过期，可重新连接或改用转码播放。`
-    : `播放失败（${el.error.message || el.error.code}）`
+  const why = `MediaError ${el.error.code}${el.error.message ? `：${el.error.message}` : ''}`
+  if (plan.value.kind !== 'direct') { fatal.value = { title: '播放失败', detail: why }; return }
+  if (el.error.code === MediaError.MEDIA_ERR_DECODE) {
+    // The browser's decoder gave up on a frame (seen with 4K HDR HEVC). Picking up just past that point usually
+    // plays on; it is said in a toast. A second failure within a minute stops with the card instead.
+    const t = el.currentTime
+    if (Date.now() - lastDecodeRecover > 60000) {
+      lastDecodeRecover = Date.now()
+      console.warn('direct play decode error, resuming past it', { t, why })
+      toast(`画面解码出错，已从 ${fmt(t + 2)} 继续播放`)
+      load(t + 2)
+      return
+    }
+    fatal.value = { title: '浏览器无法解码这段画面', fix: 'transcode', detail: `${why}\n${describe.value}\n一分钟内第二次解码出错。转码播放由服务器重新编码画面，可以避开这个问题。` }
+    return
+  }
+  fatal.value = el.error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
+    ? { title: '浏览器不支持这个文件', fix: 'transcode', detail: `${why}\n${describe.value}` }
+    : { title: '读取视频数据失败', detail: `${why}\n115 链接可能已过期，重新连接将获取新的链接。` }
 }
 const onVolume = () => { volume.value = v().volume; muted.value = v().muted; localStorage.setItem('mh_volume', String(v().volume)) }
 const onFull = () => { full.value = !!document.fullscreenElement }
@@ -501,7 +522,7 @@ onMounted(async () => {
   const streamsP = firstLink.catch(() => null).then(() =>
     api<{ sources: Source[]; playSession: string }>(`/v1/embyadmin/play/${encodeURIComponent(props.id)}/sources`, { timeoutMs: 60000 }))
   streamsP.catch(() => {}) // handled below once the item is in
-  try { info.value = { ...(await api(`/v1/embyadmin/play/${encodeURIComponent(props.id)}`, { timeoutMs: 30000 })), sources: [] } } catch (e) { err.value = errText(e); return }
+  try { info.value = { ...(await api(`/v1/embyadmin/play/${encodeURIComponent(props.id)}`, { timeoutMs: 30000 })), sources: [] } } catch (e) { err.value = { title: '未能打开这个条目', detail: errText(e) }; return }
   mark('info')
   if (!alive) return
   streamsP.then(async r => {
@@ -538,7 +559,17 @@ onBeforeUnmount(() => {
   document.removeEventListener('fullscreenchange', onFull)
   window.removeEventListener('pagehide', onHide)
 })
-const back = () => (history.length > 1 ? router.back() : router.push('/library'))
+// 返回 leads to the title's own page (the series for an episode), wherever the player was opened from. When
+// that page is the previous entry, go back to it so it keeps its scroll position; otherwise replace the player.
+const home = computed(() => info.value ? `/item/${it.value.type === 'Episode' && it.value.seriesId ? it.value.seriesId : props.id}` : '/library')
+const back = () => (history.state?.back === home.value ? router.back() : router.replace(home.value))
+const problem = computed(() => err.value || fatal.value)
+function copyProblem() {
+  const p = problem.value
+  if (!p) return
+  const where = [`条目 ${props.id}`, info.value ? title.value : '', info.value ? routeText.value : '', new Date().toLocaleString('zh-CN')].filter(Boolean).join(' · ')
+  navigator.clipboard?.writeText([p.title, p.detail, where].filter(Boolean).join('\n')).then(() => toast('已复制错误信息'), () => toast('未能复制', true))
+}
 </script>
 
 <template>
@@ -557,7 +588,7 @@ const back = () => (history.length > 1 ? router.back() : router.push('/library')
     <div class="cues" :class="{ lift: shown }" :style="{ '--sub-scale': subSize }" aria-live="off">
       <div v-for="(c, i) in cueHtml" :key="i" class="cue" v-html="c" />
     </div>
-    <div v-if="waiting && !fatal && !err" class="spin"><LoaderCircle :size="54" :stroke-width="1.5" /></div>
+    <div v-if="waiting && !problem" class="spin"><LoaderCircle :size="54" :stroke-width="1.5" /></div>
     <Transition name="pop">
       <div v-if="flash" :key="flash.key" class="flash">
         <Play v-if="flash.icon === 'play'" :size="40" fill="currentColor" />
@@ -686,11 +717,26 @@ const back = () => (history.length > 1 ? router.back() : router.push('/library')
     </footer>
 
     <!-- cards -->
+    <Transition name="fade"><div v-if="problem" class="scrim" /></Transition>
     <Transition name="pop">
-      <div v-if="err" class="card"><div>{{ err }}</div><div class="row"><button class="btn primary" @click="router.go(0)">重试</button><button class="btn" @click="back">返回</button></div></div>
-      <div v-else-if="fatal" class="card">
-        <div>{{ fatal }}</div>
-        <div class="row"><button class="btn primary" @click="reload">重新连接</button><button v-if="!forceTranscode" class="btn" @click="setTranscode(true)">改用转码播放</button></div>
+      <div v-if="problem" class="card problem" role="alertdialog" aria-live="assertive">
+        <div class="ph"><CircleAlert :size="22" class="pi" /><div class="ct">{{ problem.title }}</div></div>
+        <p v-if="problem.detail" class="pd">{{ problem.detail }}</p>
+        <div class="row">
+          <button v-if="err" class="btn primary" @click="router.go(0)">重试</button>
+          <template v-else>
+            <template v-if="problem.fix === 'transcode' && !forceTranscode">
+              <button class="btn primary" @click="setTranscode(true)">改用转码播放</button>
+              <button class="btn" @click="reload">重试</button>
+            </template>
+            <template v-else>
+              <button class="btn primary" @click="reload">重新连接</button>
+              <button v-if="!forceTranscode" class="btn" @click="setTranscode(true)">改用转码播放</button>
+            </template>
+          </template>
+          <button class="btn" @click="back">返回</button>
+          <button class="btn ghost cp" @click="copyProblem"><Copy :size="15" />复制错误信息</button>
+        </div>
       </div>
       <div v-else-if="upNext" class="card next">
         <div class="dim">即将播放下一集</div>
@@ -824,6 +870,17 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
 .card .ct { font-size: var(--fs-xl); font-weight: 700; }
 .card.next { top: auto; bottom: 150px; left: auto; right: 40px; transform: none; width: auto; }
 .card .row { gap: 10px; flex-wrap: wrap; justify-content: center; }
+.scrim { position: absolute; inset: 0; z-index: 6; background: rgba(0, 0, 0, 0.55); }
+.fade-enter-active, .fade-leave-active { transition: opacity var(--dur-in) var(--ease-out); }
+.fade-enter-from, .fade-leave-to { opacity: 0; }
+.card.problem { justify-items: stretch; text-align: left; gap: 16px; width: min(520px, calc(100vw - 32px)); padding: 24px; }
+.problem .ph { display: flex; align-items: center; gap: 10px; }
+.problem .pi { flex: none; color: var(--danger, #f87171); }
+.problem .ct { font-size: var(--fs-lg); }
+/* the detail is the part worth copying: selectable, wraps long URLs, scrolls if long */
+.problem .pd { margin: 0; padding: 12px 14px; max-height: 160px; overflow: auto; border-radius: var(--radius-sm); background: var(--media-glass-hover); border: 1px solid var(--media-line); font-size: var(--fs-sm); color: var(--media-ink-2); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; cursor: text; }
+.problem .row { justify-content: flex-start; }
+.problem .cp { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
 
 .pop-enter-active, .pop-leave-active { transition: opacity var(--dur-in) var(--ease-out), transform var(--dur-in) var(--ease-out); }
 .pop-enter-from, .pop-leave-to { opacity: 0; transform: translateY(6px) scale(0.98); }
