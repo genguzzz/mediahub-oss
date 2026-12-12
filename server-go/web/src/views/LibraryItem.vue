@@ -17,7 +17,7 @@ import { api, post, embyImg, errText, type EmbyDetail } from '../api'
 import { useLoad } from '../composables/load'
 import { mediaUrl } from '../native'
 import { date, vote } from '../fmt'
-import { toast } from '../store'
+import { toast, isAdmin } from '../store'
 
 /** Emby item page: backdrop hero, poster, overview, seasons and episodes, and the item tools. */
 const props = defineProps<{ id: string }>()
@@ -108,6 +108,7 @@ const copy = (s: string) => navigator.clipboard?.writeText(s).then(() => toast('
                   <button class="btn lg" :disabled="saving" :aria-pressed="!!it.favorite" @click="toggle('favorite')"><Heart :size="16" :fill="it.favorite ? 'currentColor' : 'none'" />{{ it.favorite ? '已收藏' : '收藏' }}</button>
                   <button class="btn lg" :disabled="saving" :aria-pressed="!!it.watched" @click="toggle('watched')"><CircleCheck :size="16" />{{ it.watched ? '已看' : '标为已看' }}</button>
                 </template>
+                <template v-if="isAdmin()">
                 <button class="btn lg" @click="refreshing = ref0()"><RefreshCw :size="15" />刷新元数据</button>
                 <button v-if="it.type === 'Movie' || it.type === 'Series'" class="btn lg" @click="identifying = ref0()"><ScanSearch :size="15" />识别</button>
                 <DropdownMenuRoot>
@@ -121,6 +122,7 @@ const copy = (s: string) => navigator.clipboard?.writeText(s).then(() => toast('
                     </DropdownMenuContent>
                   </DropdownMenuPortal>
                 </DropdownMenuRoot>
+                </template>
               </div>
               <p v-if="it.overview" class="ov">{{ it.overview }}</p>
               <details><summary>文件信息</summary><dl class="kv">

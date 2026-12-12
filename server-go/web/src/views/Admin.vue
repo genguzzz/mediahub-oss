@@ -1,26 +1,25 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Server, MonitorPlay, Activity, ScrollText, ScanLine, RefreshCw, FolderTree, Users, Play, Square, ChevronLeft, ChevronRight, Film, Tv, Library, Shield, UserX } from 'lucide-vue-next'
+import { Server, MonitorPlay, Activity, ScrollText, ScanLine, RefreshCw, FolderTree, Play, Square, ChevronLeft, ChevronRight, Film, Tv, Library } from 'lucide-vue-next'
 import Widget from '../components/Widget.vue'
 import SessionRow from '../components/SessionRow.vue'
 import RefreshDialog from '../components/RefreshDialog.vue'
+import UserAdmin from '../components/UserAdmin.vue'
+import InviteAdmin from '../components/InviteAdmin.vue'
 import Tabs from '../components/ui/Tabs.vue'
 import Meter from '../components/ui/Meter.vue'
 import Empty from '../components/ui/Empty.vue'
 import ErrorBox from '../components/ui/ErrorBox.vue'
-import Modal from '../components/ui/Modal.vue'
-import Loading from '../components/ui/Loading.vue'
-import Switch from '../components/ui/Switch.vue'
 import { api, post, errText, type Session } from '../api'
 import { useLoad } from '../composables/load'
-import { attempt, confirm, toast } from '../store'
+import { attempt, toast } from '../store'
 import { ago, date } from '../fmt'
 
-/** Emby 管理 (/v1/embyadmin/...): 概览 / 媒体库 / 用户 / 计划任务 / 日志. */
+/** Emby 管理 (/v1/embyadmin/...): 概览 / 媒体库 / 用户 / 邀请码 / 计划任务 / 日志. */
 const props = defineProps<{ tab?: string }>()
 const router = useRouter()
-type T = 'overview' | 'libraries' | 'users' | 'tasks' | 'log'
+type T = 'overview' | 'libraries' | 'users' | 'invites' | 'tasks' | 'log'
 const tab = computed<T>({ get: () => (props.tab as T) || 'overview', set: v => router.replace(`/admin/${v}`) })
 
 // overview
@@ -35,31 +34,6 @@ const refreshing = ref<{ id: string; name: string } | null>(null)
 async function scan(id?: string, name?: string) {
   const r = await attempt('未能扫描', () => post('/v1/embyadmin/libraries/scan', id ? { id } : {}))
   if (r !== undefined) { toast(id ? `已开始扫描「${name}」` : '已开始扫描全部媒体库'); libs.reload() }
-}
-
-// users
-const users = useLoad(() => api('/v1/embyadmin/users'), { immediate: tab.value === 'users' })
-const userOpen = ref<any>(null)
-const ul = ref<any>(null)
-const ulErr = ref('')
-const ulAll = ref(false)
-const ulSel = ref<string[]>([])
-const ulBusy = ref(false)
-async function openUser(u: any) {
-  userOpen.value = u; ul.value = null; ulErr.value = ''
-  try {
-    const r = await api(`/v1/embyadmin/users/${u.id}/libraries`)
-    ul.value = r; ulAll.value = !!r.all; ulSel.value = (r.folders || []).filter((f: any) => f.enabled).map((f: any) => f.id)
-  } catch (e) { ulErr.value = errText(e) }
-}
-const toggleFolder = (id: string, on: boolean) => { ulSel.value = on ? [...ulSel.value, id] : ulSel.value.filter(x => x !== id) }
-async function saveUser() {
-  const u = userOpen.value
-  if (!ulAll.value && !ulSel.value.length && !(await confirm('不选任何媒体库', `「${u.name}」将看不到任何媒体库，确定？`, '确定'))) return
-  ulBusy.value = true
-  const r = await attempt('未能保存', () => post(`/v1/embyadmin/users/${u.id}/libraries`, { all: ulAll.value, folders: ulSel.value }))
-  ulBusy.value = false
-  if (r !== undefined) { toast('已保存'); userOpen.value = null; users.reload() }
 }
 
 // scheduled tasks (poll every 2 s only while one runs)
@@ -98,7 +72,7 @@ const sevName = (s: string) => (s === 'Error' ? '错误' : s === 'Warn' ? '警�
 <template>
   <div class="page">
     <div class="page-head"><h1>Emby 管理</h1></div>
-    <Tabs v-model="tab" :items="[{ value: 'overview', label: '概览' }, { value: 'libraries', label: '媒体库' }, { value: 'users', label: '用户' }, { value: 'tasks', label: '计划任务' }, { value: 'log', label: '日志' }]" />
+    <Tabs v-model="tab" :items="[{ value: 'overview', label: '概览' }, { value: 'libraries', label: '媒体库' }, { value: 'users', label: '用户' }, { value: 'invites', label: '邀请码' }, { value: 'tasks', label: '计划任务' }, { value: 'log', label: '日志' }]" />
 
     <!-- 概览 -->
     <div v-if="tab === 'overview'" class="ov">
@@ -159,21 +133,10 @@ const sevName = (s: string) => (s === 'Error' ? '错误' : s === 'Warn' ? '警�
     </template>
 
     <!-- 用户 -->
-    <template v-else-if="tab === 'users'">
-      <ErrorBox v-if="users.error.value" :text="users.error.value" @retry="users.reload" />
-      <div v-else-if="!users.data.value" class="cards"><div v-for="i in 3" :key="i" class="skel" style="height: 90px"></div></div>
-      <Empty v-else-if="!users.data.value.users?.length" :icon="Users" text="没有用户" />
-      <div v-else class="cards">
-        <article v-for="u in users.data.value.users" :key="u.id" class="panel user">
-          <span class="avatar">{{ (u.name || '?').slice(0, 1).toUpperCase() }}</span>
-          <div class="grow">
-            <div class="row"><b class="ellipsis">{{ u.name }}</b><span v-if="u.admin" class="tag info"><Shield :size="10" />管理员</span><span v-if="u.disabled" class="tag bad"><UserX :size="10" />已禁用</span></div>
-            <div class="xs muted">可见媒体库：{{ u.allFolders ? '全部' : `${u.folders} 个` }} · 最近活动 {{ ago(u.lastActivity) || '从未' }}</div>
-          </div>
-          <button class="btn sm" @click="openUser(u)"><Library :size="13" />可见媒体库</button>
-        </article>
-      </div>
-    </template>
+    <UserAdmin v-else-if="tab === 'users'" />
+
+    <!-- 邀请码 -->
+    <InviteAdmin v-else-if="tab === 'invites'" />
 
     <!-- 计划任务 -->
     <template v-else-if="tab === 'tasks'">
@@ -228,20 +191,6 @@ const sevName = (s: string) => (s === 'Error' ? '错误' : s === 'Warn' ? '警�
     </template>
 
     <RefreshDialog :item="refreshing" @close="refreshing = null" />
-    <Modal :open="!!userOpen" :title="`可见媒体库：${userOpen?.name || ''}`" narrow @close="userOpen = null">
-      <ErrorBox v-if="ulErr" :text="ulErr" @retry="openUser(userOpen)" />
-      <Loading v-else-if="!ul" text="正在读取" />
-      <div v-else class="stack" style="gap: 4px">
-        <div class="row ur"><b class="grow">全部媒体库</b><Switch v-model="ulAll" aria-label="全部媒体库" /></div>
-        <label v-for="f in ul.folders" :key="f.id" class="check ur" :class="{ muted: ulAll }">
-          <input type="checkbox" :checked="ulAll || ulSel.includes(f.id)" :disabled="ulAll" @change="toggleFolder(f.id, ($event.target as HTMLInputElement).checked)" />{{ f.name }}
-        </label>
-      </div>
-      <template #foot>
-        <button class="btn" @click="userOpen = null">取消</button>
-        <button class="btn primary" :disabled="!ul || ulBusy" @click="saveUser">{{ ulBusy ? '正在保存…' : '保存' }}</button>
-      </template>
-    </Modal>
   </div>
 </template>
 
@@ -251,9 +200,6 @@ const sevName = (s: string) => (s === 'Error' ? '错误' : s === 'Warn' ? '警�
 .lib { display: grid; gap: 12px; align-content: start; }
 .lib .panel-h { margin: 0; }
 .paths { display: grid; gap: 2px; }
-.user { display: flex; align-items: center; gap: 12px; }
-.avatar { width: 40px; height: 40px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--accent-bg); color: var(--accent-ink); font-weight: 700; font-size: var(--fs-xl); }
 .task { align-items: flex-start; }
-.ur { padding: 8px 2px; border-bottom: 1px solid var(--line); }
 .pager { display: flex; align-items: center; justify-content: center; gap: 14px; }
 </style>

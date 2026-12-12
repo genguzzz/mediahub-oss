@@ -23,7 +23,8 @@ export function mediaUrl(path?: string | null): string {
   }
   if (!/^\/(v1\/img\/|emby\/Videos\/|v1\/subs\/file\?)/.test(path)) return ''
   const url = new URL(apiUrl(path), location.href)
-  url.searchParams.set('token', localStorage.getItem('mh_token') || '')
+  const token = localStorage.getItem('mh_token') // none in a browser signed in with an account: the cookie goes along
+  if (token) url.searchParams.set('token', token)
   return url.href
 }
 

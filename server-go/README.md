@@ -19,6 +19,7 @@ iPhone 影库 / 浏览器 ──HTTPS──▶ mediahub (Go, :8793)
 | 包 | 内容 | 对应旧代码 |
 |---|---|---|
 | `cmd/mediahub` | 入口、中间件（令牌、CORS、request id、x-cache-epoch） | `server.ts` 头部 |
+| `internal/auth` | 用 Emby 账号登录（会话 Cookie / Bearer）、邀请码注册、用户管理、非管理员可访问的路由；`APP_TOKEN` 仍是管理员凭据（见 `internal/web/README.md`「Accounts」） | 新增 |
 | `internal/httpx` | JSON handler、错误（status + 中文信息 + code）、出站 HTTP | — |
 | `internal/config` | 全部配置来自环境变量（`.env.example`） | `config.ts` + 插件配置 |
 | `internal/cache` | 内存 memo、缓存 epoch、远程配置 | `cacheControl.ts`、`appConfig.ts` |
@@ -38,7 +39,7 @@ iPhone 影库 / 浏览器 ──HTTPS──▶ mediahub (Go, :8793)
 
 ## 数据
 
-`$DATA_DIR/mediahub.db`（SQLite，WAL）：集合 `tasks`（以 info hash 为键，字段沿用插件任务结构）、`subs`、`blacklist`、`settings`；表 `events`（每个任务最近 60 条）。`$DATA_DIR` 下还有沿用 Node 版的文件：`stats/`、`events/`（埋点）、`logs/`、`feedback/`、`cache-control.json`、`app-config.json`，所以可以直接把旧的 DATA_DIR 挂进来。
+`$DATA_DIR/mediahub.db`（SQLite，WAL）：集合 `tasks`（以 info hash 为键，字段沿用插件任务结构）、`subs`、`blacklist`、`settings`、`sessions`（登录会话，以令牌的 SHA-256 为键）、`invites`（邀请码）、`userprefs`（每个 Emby 用户的设置）；表 `events`（每个任务最近 60 条）。`$DATA_DIR` 下还有沿用 Node 版的文件：`stats/`、`events/`（埋点）、`logs/`、`feedback/`、`cache-control.json`、`app-config.json`，所以可以直接把旧的 DATA_DIR 挂进来。
 
 ## 分阶段
 

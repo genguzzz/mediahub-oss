@@ -5,7 +5,7 @@ import { Star, BookmarkPlus, BookmarkCheck, Search } from 'lucide-vue-next'
 import PosterCard from './PosterCard.vue'
 import CardAction from './CardAction.vue'
 import type { MediaBrief } from '../api'
-import { store } from '../store'
+import { store, isAdmin } from '../store'
 import { openMedia, resourcesLink, subscribe } from '../actions'
 import { vote } from '../fmt'
 
@@ -24,7 +24,7 @@ const search = () => (props.m.tmdbid ? router.push(resourcesLink(props.m)) : rou
       <span v-if="m.library" class="tag good solid-ok">已入库</span>
       <span v-else-if="subscribed" class="tag blue solid-blue">已订阅</span>
     </template>
-    <template #actions>
+    <template v-if="isAdmin()" #actions>
       <CardAction :icon="subscribed ? BookmarkCheck : BookmarkPlus" :on="!!subscribed" :label="subscribed ? '已订阅' : '订阅'" @click="subscribed ? router.push(`/subscribe?id=${subscribed.id}`) : subscribe(m)" />
       <CardAction :icon="Search" label="搜索资源" @click="search" />
     </template>

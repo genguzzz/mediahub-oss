@@ -10,7 +10,7 @@ import MediaCard from '../components/MediaCard.vue'
 import { api, post, errText, type MediaDetail, type MediaRelated } from '../api'
 import { useLoad } from '../composables/load'
 import { mediaUrl } from '../native'
-import { confirm, toast } from '../store'
+import { confirm, toast, isAdmin } from '../store'
 import { pickSeason, resourcesLink, subscribe } from '../actions'
 import { vote } from '../fmt'
 
@@ -108,9 +108,11 @@ async function autoIngest() {
                 <span v-for="x in [status, m.date, ...(m.country || []), ...(m.genres || [])].filter(Boolean)" :key="x" class="tag">{{ x }}</span>
               </div>
               <div class="acts">
+                <template v-if="isAdmin()">
                 <RouterLink :to="resourcesLink(m, lastSeason)" class="btn primary lg"><Search :size="15" />搜索资源</RouterLink>
                 <button v-if="!(m.type === 'movie' && subs.length)" class="btn lg" @click="doSubscribe()"><BookmarkPlus :size="15" />{{ subs.length ? '再订阅一季' : '订阅' }}</button>
                 <button class="btn lg" :disabled="auto?.state === 'running'" @click="autoIngest"><Wand2 :size="15" />自动入库</button>
+                </template>
                 <RouterLink v-if="lib?.found && lib.id" :to="`/item/${lib.id}`" class="btn lg"><Library :size="15" />在媒体库打开</RouterLink>
               </div>
               <div v-if="lib?.found" class="state ok-t"><CheckCircle2 :size="14" />已入库{{ lib.lib ? `：${lib.lib}` : '' }}{{ lib.seasons ? '，' + Object.entries(lib.seasons).map(([s, e]) => `第 ${s} 季 ${e.length} 集`).join('，') : '' }}</div>
@@ -140,7 +142,7 @@ async function autoIngest() {
                   <span class="tag" :class="have(s.season) >= s.episodes && have(s.season) ? 'good' : have(s.season) ? 'warn' : ''">{{ have(s.season) ? `已入库 ${have(s.season)}/${s.episodes}` : '未入库' }}</span>
                   <span v-if="subOf(s.season)" class="tag blue">已订阅</span>
                 </div>
-                <div class="row" style="margin-top: auto; gap: 6px">
+                <div v-if="isAdmin()" class="row" style="margin-top: auto; gap: 6px">
                   <RouterLink :to="resourcesLink(m, s.season)" class="btn sm"><Search :size="12" />搜索资源</RouterLink>
                   <button v-if="!subOf(s.season)" class="btn sm" @click="doSubscribe(s.season)"><BookmarkPlus :size="12" />订阅</button>
                 </div>

@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { ChevronRight, Film, Tv, Library } from 'lucide-vue-next'
 import { api, services, type EmbyBrief, type MediaBrief } from '../api'
-import { store } from '../store'
+import { store, isAdmin } from '../store'
 import { useLoad } from '../composables/load'
 import Spotlight from '../components/Spotlight.vue'
 import SlideRow from '../components/ui/SlideRow.vue'
@@ -39,9 +39,9 @@ const warnings = computed(() => [data.value?.resume, data.value?.next, ...(data.
     </template>
     <div v-else-if="!services?.emby" class="panel start">
       <Library :size="28" /><div class="grow"><h2>连接 Emby</h2><p>服务器尚未配置 Emby。连接后，这里会显示最近入库和继续观看。</p></div>
-      <RouterLink to="/health" class="btn">检查连接</RouterLink>
+      <RouterLink v-if="isAdmin()" to="/health" class="btn">检查连接</RouterLink>
     </div>
-    <Empty v-else-if="data && !fresh.length && !warnings.length" text="还没有影片" hint="添加影片后，在 Emby 管理中扫描媒体库。"><RouterLink to="/admin/libraries" class="btn">管理媒体库</RouterLink></Empty>
+    <Empty v-else-if="data && !fresh.length && !warnings.length" text="还没有影片" hint="添加影片后，在 Emby 管理中扫描媒体库。"><RouterLink v-if="isAdmin()" to="/admin/libraries" class="btn">管理媒体库</RouterLink></Empty>
     <template v-for="row in data?.libraries" :key="row.id">
       <SlideRow v-if="row.items.length" :title="'最新入库 · ' + row.name" :more="'/library/' + row.id" :item-width="182">
         <EmbyCard v-for="it in row.items" :key="it.id" :it="it" />

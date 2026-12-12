@@ -10,6 +10,7 @@ import Empty from '../components/ui/Empty.vue'
 import ErrorBox from '../components/ui/ErrorBox.vue'
 import SearchInput from '../components/ui/SearchInput.vue'
 import { api, errText, type MediaBrief, type Person } from '../api'
+import { isAdmin } from '../store'
 
 /** 搜索: TMDb works and people (/v1/media/search), plus the keyword resource search. */
 const route = useRoute()
@@ -37,7 +38,7 @@ const go = () => { if (input.value.trim()) router.push({ query: { q: input.value
         <SearchInput v-model="input" placeholder="片名、演员" :shortcut="false" />
         <button class="btn primary" type="submit"><SearchIc :size="14" />搜索影视</button>
       </form>
-      <RouterLink class="btn" :to="`/resources${q ? `?kw=${encodeURIComponent(q)}` : ''}`"><Magnet :size="14" />按关键词搜索资源</RouterLink>
+      <RouterLink v-if="isAdmin()" class="btn" :to="`/resources${q ? `?kw=${encodeURIComponent(q)}` : ''}`"><Magnet :size="14" />按关键词搜索资源</RouterLink>
     </div>
     <Empty v-if="!q" :icon="SearchIc" text="输入片名后回车" hint="找到作品后，可以在作品页搜索资源、订阅或自动入库。" />
     <ErrorBox v-else-if="err" :text="err" @retry="load" />
