@@ -11,20 +11,29 @@ function assTime(t: string): string {
   return `${m[1].padStart(2, '0')}:${m[2].padStart(2, '0')}:${m[3].padStart(2, '0')}.${ms}`
 }
 
+/** One ASS "Dialogue:" line as a WebVTT cue (times hh:mm:ss.mmm, text escaped), or null (drawings, empty). */
+export function assCue(line: string): { a: string; b: string; text: string } | null {
+  if (!line.startsWith('Dialogue:')) return null
+  // Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+  const p = line.slice(9).split(',')
+  if (p.length < 10) return null
+  const a = assTime(p[1]), b = assTime(p[2])
+  const body = p.slice(9).join(',').replace(/\{[^}]*\}/g, '').replace(/\\N/gi, '\n').replace(/\\h/g, ' ').trim()
+  if (!a || !b || !body || /^m\s+-?\d/.test(body)) return null // drawings
+  return { a, b, text: esc(body) }
+}
+
+/** "hh:mm:ss.mmm" → seconds. */
+export const vttSeconds = (t: string) => t.split(':').reduce((s, x) => s * 60 + Number(x), 0)
+
 export function toVtt(raw: string): string {
   const text = raw.replace(/^﻿/, '').replace(/\r\n?/g, '\n')
   if (/^WEBVTT/.test(text)) return text
   if (/^\s*\[Script Info\]/im.test(text) || /^Dialogue:/m.test(text)) {
     const out = ['WEBVTT', '']
     for (const line of text.split('\n')) {
-      if (!line.startsWith('Dialogue:')) continue
-      // Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
-      const p = line.slice(9).split(',')
-      if (p.length < 10) continue
-      const a = assTime(p[1]), b = assTime(p[2])
-      const body = p.slice(9).join(',').replace(/\{[^}]*\}/g, '').replace(/\\N/gi, '\n').replace(/\\h/g, ' ').trim()
-      if (!a || !b || !body || /^m\s+-?\d/.test(body)) continue // drawings
-      out.push(`${a} --> ${b}`, esc(body), '')
+      const c = assCue(line)
+      if (c) out.push(`${c.a} --> ${c.b}`, c.text, '')
     }
     return out.join('\n')
   }
