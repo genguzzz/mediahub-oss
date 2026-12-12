@@ -5,6 +5,6 @@ import Empty from '../components/ui/Empty.vue'
 
 <template>
   <div class="page">
-    <Empty :icon="FileQuestion" text="没有这个页面"><RouterLink to="/dashboard" class="btn">回到仪表盘</RouterLink></Empty>
+    <Empty :icon="FileQuestion" text="没有这个页面"><RouterLink to="/home" class="btn">回到首页</RouterLink></Empty>
   </div>
 </template>

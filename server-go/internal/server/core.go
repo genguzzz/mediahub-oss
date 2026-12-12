@@ -677,6 +677,12 @@ func (s *S) registerMedia(mux *http.ServeMux) {
 		return map[string]any{"sections": out}, nil
 	}))
 
+	// fill the Bangumi calendar once at start, so the first visitor to 本季新番 does not wait 20 s for api.bgm.tv
+	go func() {
+		if _, err := bangumiDays(); err != nil {
+			slog.Warn("bangumi calendar: first load failed", "mod", "server", "err", err)
+		}
+	}()
 	mux.HandleFunc("GET /v1/discover/{id}", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		id := r.PathValue("id")
 		d, ok := discover[id]
@@ -748,24 +754,78 @@ var discover = map[string]section{
 	"top_anime":  {path: "/discover/tv", title: "高分动画", kind: "tv", ranked: true, query: map[string]string{"with_genres": "16", "sort_by": "vote_average.desc", "vote_count.gte": "500"}},
 }
 
+// bgmDay is one weekday of Bangumi's airing calendar.
+type bgmDay struct {
+	Items []struct {
+		ID      int    `json:"id"`
+		Name    string `json:"name"`
+		NameCN  string `json:"name_cn"`
+		AirDate string `json:"air_date"`
+		Summary string `json:"summary"`
+		Images  *struct {
+			Large string `json:"large"`
+		} `json:"images"`
+		Rating *struct {
+			Score float64 `json:"score"`
+		} `json:"rating"`
+	} `json:"items"`
+}
+
+// Bangumi's calendar changes at most once a day, but api.bgm.tv answers this server in 15–25 s and now and then
+// with a 502. So the last calendar that loaded is kept and served at once; when it is over 6 h old a refresh runs
+// in the background (60 s allowed, not tied to the visitor's request), and a failed refresh is logged and leaves
+// the old copy in place. Only the very first load waits for Bangumi.
+var bgmCal struct {
+	sync.Mutex
+	days       []bgmDay
+	at         time.Time
+	refreshing bool
+}
+
+// fetchBangumiCalendar is a variable for tests.
+var fetchBangumiCalendar = func() ([]bgmDay, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var days []bgmDay
+	err := httpx.GetJSON(ctx, "https://api.bgm.tv/calendar", map[string]string{"User-Agent": "mediahub-server/1.0"}, 60*time.Second, &days) // httpx logs a slow answer
+	return days, err
+}
+
+func bangumiDays() ([]bgmDay, error) {
+	bgmCal.Lock()
+	days, at := bgmCal.days, bgmCal.at
+	if days != nil && time.Since(at) > 6*time.Hour && !bgmCal.refreshing {
+		bgmCal.refreshing = true
+		go func() {
+			d, err := fetchBangumiCalendar()
+			bgmCal.Lock()
+			defer bgmCal.Unlock()
+			bgmCal.refreshing = false
+			if err != nil {
+				slog.Warn("bangumi calendar refresh failed, keeping the previous one", "mod", "server", "age", time.Since(bgmCal.at).Round(time.Minute).String(), "err", err)
+				return
+			}
+			bgmCal.days, bgmCal.at = d, time.Now()
+		}()
+	}
+	bgmCal.Unlock()
+	if days != nil {
+		return days, nil
+	}
+	d, err := fetchBangumiCalendar()
+	if err != nil {
+		return nil, err
+	}
+	bgmCal.Lock()
+	bgmCal.days, bgmCal.at = d, time.Now()
+	bgmCal.Unlock()
+	return d, nil
+}
+
 // bangumiCalendar: this season's 番 from Bangumi's calendar, each resolved to its TMDb work.
 func (s *S) bangumiCalendar(ctx context.Context) ([]map[string]any, error) {
-	var days []struct {
-		Items []struct {
-			ID      int    `json:"id"`
-			Name    string `json:"name"`
-			NameCN  string `json:"name_cn"`
-			AirDate string `json:"air_date"`
-			Summary string `json:"summary"`
-			Images  *struct {
-				Large string `json:"large"`
-			} `json:"images"`
-			Rating *struct {
-				Score float64 `json:"score"`
-			} `json:"rating"`
-		} `json:"items"`
-	}
-	if err := httpx.GetJSON(ctx, "https://api.bgm.tv/calendar", map[string]string{"User-Agent": "mediahub-server/1.0"}, 20*time.Second, &days); err != nil {
+	days, err := bangumiDays()
+	if err != nil {
 		return nil, err
 	}
 	type row struct {

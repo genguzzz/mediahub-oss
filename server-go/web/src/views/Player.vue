@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   ArrowLeft, Play, Pause, RotateCcw, RotateCw, Volume2, Volume1, VolumeX, Maximize, Minimize, PictureInPicture2,
-  Captions, Gauge, SlidersHorizontal, SkipForward, Check, LoaderCircle, ListVideo, CircleAlert, Copy, ChevronRight,
+  Captions, Gauge, SlidersHorizontal, SkipForward, Check, LoaderCircle, ListVideo, CircleAlert, Copy, ChevronRight, AudioLines,
 } from 'lucide-vue-next'
 import type HlsType from 'hls.js'
 import type JASSUBType from 'jassub'
@@ -14,7 +14,7 @@ import { takeLink, warmLink } from '../player/warm'
 import Img from '../components/ui/Img.vue'
 import { size } from '../fmt'
 import { coalesceSeeks, realTime, rawSeek } from '../player/seek'
-import { route as pickRoute, hlsPath, streams, defaultAudio, streamLabel, TEXT_SUBS, type Route, type Source, type Stream } from '../player/plan'
+import { route as pickRoute, dolbyVisionOnly, hlsPath, streams, defaultAudio, streamLabel, TEXT_SUBS, type Route, type Source, type Stream } from '../player/plan'
 import { addAssEvents, assSupported, pickCjkFont, renderAss, setAssOffset } from '../player/ass'
 import { shiftCues, useSubOffset } from '../player/subOffset'
 import { assCue, toVtt, vttSeconds } from '../player/subText'
@@ -149,6 +149,21 @@ const describe = computed(() => {
   const a = audios.value.find(x => x.Index === curAudio.value)
   return [src.value.Container?.toUpperCase(), v && `${v.Codec?.toUpperCase()} ${v.Height ? v.Height + 'p' : ''}`, a && `${a.Codec?.toUpperCase()} ${a.Channels || ''}ch`, src.value.Size && size(src.value.Size)].filter(Boolean).join(' · ')
 })
+// When the player is not reading the file as it is, a small tag in the top bar says so; hovering it (or focusing
+// it) shows why, how and how it is going.
+const remuxStartMs = ref(0)
+const conv = computed(() => {
+  const p = plan.value
+  if (p.kind === 'direct') {
+    if (!src.value || !dolbyVisionOnly(src.value)) return null
+    return { tag: '杜比视界', title: '画面颜色可能不对', why: '这个文件是杜比视界 Profile 5，没有 HDR10 兼容层', how: '浏览器按普通 HEVC 解码，画面会偏绿偏紫；这台服务器没有显卡，无法实时转换颜色', state: 'iPhone 上的影库 App 或支持杜比视界的电视可以正常显示' }
+  }
+  const ahead = Math.max(0, buffered.value - cur.value)
+  const state = waiting.value && !playing.value ? '正在准备' : ahead >= 1 ? `播放中，已缓冲 ${Math.round(ahead)} 秒` : '播放中'
+  return p.kind === 'remux'
+    ? { tag: '音频转换', title: '服务器转换音频', why: p.why, how: '画面直接播放，不重新编码；声音由服务器实时转为 AAC 立体声', state: remuxStartMs.value ? `${state}，本段启动用时 ${(remuxStartMs.value / 1000).toFixed(1)} 秒` : state }
+    : { tag: '转码', title: 'Emby 转码播放', why: p.why, how: p.videoCopy ? '画面直接复制，Emby 转换声音' : 'Emby 重新编码画面和声音', state }
+})
 const routeText = computed(() => {
   const p = plan.value
   if (p.kind === 'direct') return '当前：直接播放，从 115 读取原文件'
@@ -262,11 +277,12 @@ async function load(at: number) {
     if (s.RunTimeTicks) dur.value = s.RunTimeTicks / 1e7
     const q = new URLSearchParams({ source: s.Id, t: at.toFixed(2) })
     if (r.audioIndex != null) q.set('audio', String(r.audioIndex))
-    const st = await api<{ url: string; start: number }>(`/v1/remux/open/${encodeURIComponent(it.value.id)}?${q}`, { timeoutMs: 45000 })
+    const st = await api<{ url: string; start: number; ms?: number }>(`/v1/remux/open/${encodeURIComponent(it.value.id)}?${q}`, { timeoutMs: 45000 })
       .catch(e => { fatal.value = { title: '未能转换音频播放', fix: 'transcode', detail: errText(e) }; return null })
     mark('remux')
     if (!alive || !st || loadSeq !== seq) return
     base.value = st.start
+    remuxStartMs.value = st.ms || 0
     v.src = mediaUrl(st.url)
   } else {
     hlsSession = `web${Date.now()}`
@@ -657,11 +673,22 @@ function onEnded() {
   }
 }
 let lastDecodeRecover = 0
+let lastRemuxRecover = 0
 function onError() {
   const el = v()
   if (!el.error || hls) return
   waiting.value = false
   const why = `MediaError ${el.error.code}${el.error.message ? `：${el.error.message}` : ''}`
+  if (plan.value.kind === 'remux' && el.error.code === MediaError.MEDIA_ERR_NETWORK && Date.now() - lastRemuxRecover > 60000) {
+    // The converted stream broke off (the server restarted, or the connection dropped): open it again where it
+    // stopped, once a minute at most, and say so. A second break within the minute stops with the card.
+    lastRemuxRecover = Date.now()
+    const t = filmTime(el)
+    console.warn('remux stream broke off, reopening', { t, why })
+    toast(`与服务器的连接中断，已从 ${fmt(t)} 继续播放`)
+    load(t)
+    return
+  }
   if (plan.value.kind === 'remux') { fatal.value = { title: '未能转换音频播放', fix: 'transcode', detail: `${why}\n${describe.value}\n转码播放由 Emby 重新编码画面和声音，启动较慢。` }; return }
   if (plan.value.kind !== 'direct') { fatal.value = { title: '播放失败', detail: why }; return }
   if (el.error.code === MediaError.MEDIA_ERR_DECODE) {
@@ -788,13 +815,20 @@ function copyProblem() {
       </div>
       <span v-if="subBusy" class="chip"><LoaderCircle :size="14" class="rot" />{{ subBusy }}</span>
       <span v-else-if="subNote" class="chip">{{ subNote }}</span>
+      <div v-if="conv" class="conv" tabindex="0" :aria-label="`${conv.title}：${conv.why}`">
+        <span class="chip"><AudioLines :size="14" />{{ conv.tag }}</span>
+        <div class="conv-p" role="tooltip">
+          <b>{{ conv.title }}</b>
+          <dl><dt>原因</dt><dd>{{ conv.why }}</dd><dt>方式</dt><dd>{{ conv.how }}</dd><dt>状态</dt><dd>{{ conv.state }}</dd></dl>
+        </div>
+      </div>
     </header>
 
     <!-- bottom -->
     <footer v-if="info && !err" class="bot" @click.stop>
       <Transition name="pop">
         <div v-if="autoMuted" class="resume">浏览器限制自动播放声音，当前为静音<span class="sep">·</span><button @click="unmute">开启声音</button></div>
-        <div v-if="resumed" class="resume">从 <b class="tnum">{{ fmt(resumed) }}</b> 继续播放<span class="sep">·</span><button @click="fromStart">从头播放</button></div>
+        <div v-else-if="resumed" class="resume">从 <b class="tnum">{{ fmt(resumed) }}</b> 继续播放<span class="sep">·</span><button @click="fromStart">从头播放</button></div>
       </Transition>
       <div class="seek">
         <div ref="bar" class="bar" @pointerdown="barDown" @pointermove="barMove" @pointerup="barUp" @pointerleave="hoverX = null">
@@ -950,6 +984,15 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
 .ttl { min-width: 0; flex: 1; }
 .t1 { font-size: var(--fs-xl); font-weight: 700; text-shadow: var(--media-text-shadow); }
 .t2 { font-size: var(--fs-sm); color: var(--media-ink-2); margin-top: 2px; }
+.conv { position: relative; margin-left: auto; outline: none; }
+.conv .chip { cursor: default; opacity: .75; transition: opacity var(--dur-fast); }
+.conv:hover .chip, .conv:focus-visible .chip { opacity: 1; }
+.conv-p { position: absolute; right: 0; top: calc(100% + 8px); width: 300px; padding: 12px 14px; border-radius: var(--radius-md); background: var(--media-panel); border: 1px solid var(--media-line); box-shadow: var(--media-shadow); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); font-size: var(--fs-xs); color: var(--media-ink-2); opacity: 0; visibility: hidden; transform: translateY(-4px); transition: opacity var(--dur-fast), transform var(--dur-fast), visibility var(--dur-fast); z-index: 7; }
+.conv:hover .conv-p, .conv:focus-visible .conv-p { opacity: 1; visibility: visible; transform: none; }
+.conv-p b { display: block; margin-bottom: 8px; font-size: var(--fs-sm); color: var(--media-ink); }
+.conv-p dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; margin: 0; }
+.conv-p dt { color: var(--media-ink-3); }
+.conv-p dd { margin: 0; line-height: 1.5; }
 .chip { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); padding: 6px 10px; border-radius: var(--radius-pill); background: var(--media-chip); color: var(--media-ink-2); white-space: nowrap; }
 .bot { bottom: 0; padding: 80px max(28px, env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom)) max(28px, env(safe-area-inset-left)); background: linear-gradient(transparent, var(--media-scrim-strong)); }
 
@@ -1018,7 +1061,8 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
 .sv-in-enter-active, .sv-in-leave-active, .sv-out-enter-active, .sv-out-leave-active { transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
 .sv-in-enter-from, .sv-out-leave-to { opacity: 0; transform: translateX(24px); }
 .sv-in-leave-to, .sv-out-enter-from { opacity: 0; transform: translateX(-24px); }
-.panel.two .pc:first-child { flex-grow: 0.8; }
+/* the audio column is a little narrower than the subtitle one (not 在线字幕, which fills the panel) */
+.panel.two .pv > .pc:first-child { flex-grow: 0.8; }
 .panel.more { width: 300px; }
 .panel.eps { width: min(420px, calc(100vw - 32px)); }
 .panel.speed { width: min(480px, calc(100vw - 32px)); }

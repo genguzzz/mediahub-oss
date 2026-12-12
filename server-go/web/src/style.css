@@ -152,6 +152,8 @@ pre.box { margin: 0; padding: 10px 12px; background: var(--bg-0); border: 1px so
 
 /* skeleton */
 .skel { background: linear-gradient(90deg, var(--bg-2) 25%, var(--bg-3) 37%, var(--bg-2) 63%); background-size: 400% 100%; animation: skel 1.4s ease infinite; border-radius: var(--radius-md); }
+/* a text placeholder inside the real element, so it has that element's line height */
+.skel-t { display: inline-block; vertical-align: top; color: transparent; }
 @keyframes skel { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
 @media (prefers-reduced-motion: reduce) { .skel { animation: none; } }
 

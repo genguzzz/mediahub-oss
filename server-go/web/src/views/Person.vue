@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import { api, type Person, type MediaBrief } from '../api'
+import { type Person, type MediaBrief } from '../api'
 import PosterCard from '../components/PosterCard.vue'
-import { useLoad } from '../composables/load'
+import { useGet } from '../composables/load'
 import Img from '../components/ui/Img.vue'
 import Empty from '../components/ui/Empty.vue'
 import ErrorBox from '../components/ui/ErrorBox.vue'
 import MediaCard from '../components/MediaCard.vue'
 
 const props = defineProps<{ id: string }>()
-const { data, error, reload } = useLoad(() => api<Person & { place: string; birthday: string; bio: string; works: MediaBrief[] }>(`/v1/tmdb/person/${encodeURIComponent(props.id)}`))
+const { data, error, reload } = useGet<Person & { place: string; birthday: string; bio: string; works: MediaBrief[] }>(() => `/v1/tmdb/person/${encodeURIComponent(props.id)}`)
 </script>
 <template>
   <div class="page">

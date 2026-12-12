@@ -6,6 +6,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -60,6 +61,10 @@ type Config struct {
 	Policy string // optional JSON overriding the selection policy
 
 	AssrtToken string // optional: 射手网 (assrt.net) API token for online subtitles; never logged
+	// AdminUsers: the Emby user IDs that administer this site. Sign-in is Emby's, but being an Emby administrator
+	// is a separate matter: when the list is set, only these accounts are admins here; when empty, Emby's own
+	// administrators are.
+	AdminUsers []string
 
 	SubscribeEvery int      // minutes between full searches of every running subscription (0 = off)
 	RSSEvery       int      // minutes between RSS checks of the release feeds (0 = off)
@@ -118,6 +123,11 @@ func Load() (*Config, error) {
 	c.EmbyPlayURL = strings.TrimRight(env("EMBY_PLAY_URL", c.EmbyURL), "/")
 	c.BufferMaxGB, _ = strconv.ParseFloat(env("BUFFER_MAX_GB", "20"), 64)
 	c.AssrtToken = strings.TrimSpace(os.Getenv("ASSRT_TOKEN"))
+	for _, id := range strings.Split(os.Getenv("ADMIN_USERS"), ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			c.AdminUsers = append(c.AdminUsers, strings.ToLower(id))
+		}
+	}
 	c.SubscribeEvery, _ = strconv.Atoi(env("SUBSCRIBE_EVERY_MIN", "240"))
 	c.RSSEvery, _ = strconv.Atoi(env("RSS_EVERY_MIN", "30"))
 	c.AutoSubscribe = strings.ToLower(strings.TrimSpace(os.Getenv("AUTO_SUBSCRIBE")))
@@ -160,4 +170,12 @@ func (c *Config) Missing() []string {
 	add(c.Cookie115 != "", "COOKIE_115")
 	add(c.QBURL != "", "QB_URL")
 	return out
+}
+
+// IsAdmin says whether an Emby user administers this site (see AdminUsers).
+func (c *Config) IsAdmin(userID string, embyAdmin bool) bool {
+	if len(c.AdminUsers) == 0 {
+		return embyAdmin
+	}
+	return slices.Contains(c.AdminUsers, strings.ToLower(userID))
 }

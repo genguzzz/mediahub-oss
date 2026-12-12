@@ -13,8 +13,8 @@ import Tabs from '../components/ui/Tabs.vue'
 import RefreshDialog from '../components/RefreshDialog.vue'
 import IdentifyDialog from '../components/IdentifyDialog.vue'
 import DeleteDialog from '../components/DeleteDialog.vue'
-import { api, post, embyImg, errText, type EmbyDetail } from '../api'
-import { useLoad } from '../composables/load'
+import { post, embyImg, errText, type EmbyDetail } from '../api'
+import { useGet } from '../composables/load'
 import { mediaUrl } from '../native'
 import { date, vote } from '../fmt'
 import { toast, isAdmin } from '../store'
@@ -22,7 +22,7 @@ import { toast, isAdmin } from '../store'
 /** Emby item page: backdrop hero, poster, overview, seasons and episodes, and the item tools. */
 const props = defineProps<{ id: string }>()
 const router = useRouter()
-const d = useLoad(() => api<EmbyDetail>(`/v1/emby/item/${encodeURIComponent(props.id)}`))
+const d = useGet<EmbyDetail>(() => `/v1/emby/item/${encodeURIComponent(props.id)}`)
 const it = computed(() => d.data.value?.item)
 const seasons = computed(() => d.data.value?.seasons || [])
 const season = ref('')
@@ -78,10 +78,10 @@ const copy = (s: string) => navigator.clipboard?.writeText(s).then(() => toast('
         <div class="body">
           <div class="pst skel" style="aspect-ratio: 2 / 3"></div>
           <div class="info">
-            <div class="skel" style="height: 56px; width: min(46%, 420px)"></div>
-            <div class="skel" style="height: 20px; width: min(32%, 300px)"></div>
-            <div class="skel" style="height: 44px; width: min(100%, 400px)"></div>
-            <div class="skel" style="height: 96px; max-width: 660px"></div>
+            <h1><span class="skel skel-t" style="width: min(70%, 420px)">&nbsp;</span></h1>
+            <div class="meta"><span v-for="w in [44, 52, 40]" :key="w" class="tag skel" :style="{ width: w + 'px' }">&nbsp;</span></div>
+            <div class="acts"><span class="btn lg skel" style="width: 104px"></span><span class="btn lg skel" style="width: 96px"></span></div>
+            <p class="ov skel" style="height: 3lh">&nbsp;</p>
           </div>
         </div>
       </div>

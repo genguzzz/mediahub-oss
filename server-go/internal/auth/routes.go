@@ -91,7 +91,7 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request, name, password 
 	}
 	tok := tokenPrefix + randToken(32)
 	now := s.now().Unix()
-	ss := &Session{UserID: a.User.ID, Name: a.User.Name, EmbyToken: a.Token, Admin: a.User.Policy.IsAdministrator, Device: device,
+	ss := &Session{UserID: a.User.ID, Name: a.User.Name, EmbyToken: a.Token, Admin: s.cfg.IsAdmin(a.User.ID, a.User.Policy.IsAdministrator), Device: device,
 		Created: now, Seen: now, Checked: now}
 	if err := s.st.Put(sessionColl, hashToken(tok), ss); err != nil {
 		return nil, err

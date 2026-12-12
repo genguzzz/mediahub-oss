@@ -8,7 +8,7 @@ import Empty from '../components/ui/Empty.vue'
 import SlideRow from '../components/ui/SlideRow.vue'
 import MediaCard from '../components/MediaCard.vue'
 import { api, post, errText, type MediaDetail, type MediaRelated } from '../api'
-import { useLoad } from '../composables/load'
+import { useGet } from '../composables/load'
 import { mediaUrl } from '../native'
 import { confirm, toast, isAdmin } from '../store'
 import { pickSeason, resourcesLink, subscribe } from '../actions'
@@ -17,8 +17,8 @@ import { vote } from '../fmt'
 /** TMDb work page: hero, seasons with per-season library state, cast, related; 订阅 / 搜索资源 / 自动入库. */
 const props = defineProps<{ type: string; id: string }>()
 const router = useRouter()
-const d = useLoad(() => api<MediaDetail>(`/v1/media/${props.type}/${props.id}`, { timeoutMs: 45000 }))
-const rel = useLoad(() => api<MediaRelated>(`/v1/media/${props.type}/${props.id}/related`, { timeoutMs: 45000 }))
+const d = useGet<MediaDetail>(() => `/v1/media/${props.type}/${props.id}`, { timeoutMs: 45000 })
+const rel = useGet<MediaRelated>(() => `/v1/media/${props.type}/${props.id}/related`, { timeoutMs: 45000 })
 const m = computed(() => d.data.value?.media)
 const status = computed(() => {
   const raw = m.value?.status || ''
@@ -108,12 +108,13 @@ async function autoIngest() {
                 <span v-for="x in [status, m.date, ...(m.country || []), ...(m.genres || [])].filter(Boolean)" :key="x" class="tag">{{ x }}</span>
               </div>
               <div class="acts">
+                <!-- in the library: going there (and playing) comes first; fetching more is secondary -->
+                <RouterLink v-if="lib?.found && lib.id" :to="`/item/${lib.id}`" class="btn primary lg"><Library :size="15" />去媒体库</RouterLink>
                 <template v-if="isAdmin()">
-                <RouterLink :to="resourcesLink(m, lastSeason)" class="btn primary lg"><Search :size="15" />搜索资源</RouterLink>
+                <RouterLink :to="resourcesLink(m, lastSeason)" class="btn lg" :class="{ primary: !lib?.found }"><Search :size="15" />搜索资源</RouterLink>
                 <button v-if="!(m.type === 'movie' && subs.length)" class="btn lg" @click="doSubscribe()"><BookmarkPlus :size="15" />{{ subs.length ? '再订阅一季' : '订阅' }}</button>
                 <button class="btn lg" :disabled="auto?.state === 'running'" @click="autoIngest"><Wand2 :size="15" />自动入库</button>
                 </template>
-                <RouterLink v-if="lib?.found && lib.id" :to="`/item/${lib.id}`" class="btn lg"><Library :size="15" />在媒体库打开</RouterLink>
               </div>
               <div v-if="lib?.found" class="state ok-t"><CheckCircle2 :size="14" />已入库{{ lib.lib ? `：${lib.lib}` : '' }}{{ lib.seasons ? '，' + Object.entries(lib.seasons).map(([s, e]) => `第 ${s} 季 ${e.length} 集`).join('，') : '' }}</div>
               <div v-else-if="lib?.ok" class="state muted">媒体库里还没有</div>

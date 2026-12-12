@@ -243,7 +243,7 @@ func (s *Service) load(ctx context.Context, id string) (*Session, bool) {
 			log().Info("session ended: user disabled", "user", ss.Name)
 			return nil, false
 		case err == nil:
-			ss.Admin, ss.Name, ss.Checked, dirty = u.Policy.IsAdministrator, u.Name, now.Unix(), true
+			ss.Admin, ss.Name, ss.Checked, dirty = s.cfg.IsAdmin(u.ID, u.Policy.IsAdministrator), u.Name, now.Unix(), true
 		case errors.As(err, &ue) && (ue.Status == 401 || ue.Status == 403 || ue.Status == 404):
 			_ = s.st.Delete(sessionColl, id)
 			log().Info("session ended: Emby token no longer valid", "user", ss.Name, "status", ue.Status)
@@ -272,7 +272,7 @@ type route struct {
 var userRoutes = []route{
 	{"GET", regexp.MustCompile(`^/v1/session$`)},
 	{"", regexp.MustCompile(`^/v1/auth/(me|logout|prefs)$`)},
-	{"GET", regexp.MustCompile(`^/v1/emby/(home|views|latest|played|items)$`)},
+	{"GET", regexp.MustCompile(`^/v1/emby/(home|views|latest|played|items|filters)$`)},
 	{"GET", regexp.MustCompile(`^/v1/emby/item/\w+$`)},
 	{"POST", regexp.MustCompile(`^/v1/emby/item/\w+/state$`)},
 	{"GET", regexp.MustCompile(`^/v1/embyadmin/play/\w+(/sources)?$`)},

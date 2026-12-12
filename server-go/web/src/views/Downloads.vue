@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { DropdownMenuRoot, DropdownMenuTrigger, DropdownMenuPortal, DropdownMenuContent, DropdownMenuItem } from 'reka-ui'
 import { Cloud, HardDriveDownload, ArrowLeftRight, MoreVertical, Pause, Play, Trash2, CheckCheck, Megaphone, ArrowDown, ArrowUp, ListChecks } from 'lucide-vue-next'
@@ -7,8 +7,9 @@ import Segmented from '../components/ui/Segmented.vue'
 import Meter from '../components/ui/Meter.vue'
 import Empty from '../components/ui/Empty.vue'
 import ErrorBox from '../components/ui/ErrorBox.vue'
-import { api, post, errText, services, type OfflineTask, type OlTask, type QbTorrent } from '../api'
+import { post, services, type OfflineTask, type OlTask, type QbTorrent } from '../api'
 import { attempt, confirm, toast } from '../store'
+import { useGet } from '../composables/load'
 import { ago, pct, secs, size, speed } from '../fmt'
 
 /** 下载器: 115 offline (every 15 s), NAS qBittorrent (5 s) and OpenList tasks (10 s); only the visible tab refreshes. */
@@ -21,34 +22,13 @@ const NAME: Record<Tab, string> = { '115': '115', qb: 'qBittorrent', openlist: '
 const firstReady: Tab = (['115', 'qb', 'openlist'] as Tab[]).find(t => ready[t]) || '115'
 const tab = computed<Tab>({ get: () => (['115', 'qb', 'openlist'].includes(String(route.query.t)) ? route.query.t as Tab : firstReady), set: v => router.replace({ query: { t: v } }) })
 
-// generic loader for the visible tab
-const data = ref<any>(null)
-const err = ref('')
-const stale = ref('')
+// the visible tab, refreshed at its own pace; a tab shown before shows its last answer at once (useGet)
 const qbFilter = ref('all')
-let alive = true
-let timer: number | undefined
-let seq = 0
 const every: Record<Tab, number> = { '115': 15000, qb: 5000, openlist: 10000 }
-const url = () => (tab.value === '115' ? '/v1/offline' : tab.value === 'qb' ? `/v1/qb?filter=${qbFilter.value}` : '/v1/openlist')
-async function load() {
-  if (!ready[tab.value]) return
-  const my = ++seq
-  try {
-    const r = await api(url(), { timeoutMs: 45000 })
-    if (my !== seq) return
-    data.value = r; err.value = ''; stale.value = ''
-  } catch (e) { if (my !== seq) return; if (data.value) stale.value = errText(e); else err.value = errText(e) }
-}
-function schedule() {
-  if (!alive) return
-  clearTimeout(timer)
-  timer = window.setTimeout(async () => { if (!document.hidden) await load(); schedule() }, every[tab.value])
-}
-function reset() { data.value = null; err.value = ''; stale.value = ''; load(); schedule() }
-watch([tab, qbFilter], reset)
-onMounted(reset)
-onUnmounted(() => { alive = false; clearTimeout(timer); seq++ })
+const url = () => (!ready[tab.value] ? '' : tab.value === '115' ? '/v1/offline' : tab.value === 'qb' ? `/v1/qb?filter=${qbFilter.value}` : '/v1/openlist')
+const dl = useGet<any>(url, { timeoutMs: 45000 }, { every: () => every[tab.value] })
+const { data, error: err, stale, reload: load } = dl
+const reset = load
 
 // 115
 const C115: Record<number, [string, string]> = { 0: ['等待中', ''], 1: ['下载中', 'info'], 2: ['已完成', 'good'], [-1]: ['失败', 'bad'] }

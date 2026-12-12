@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { ChevronLeft, ChevronRight } from 'lucide-vue-next'
 
-/** Horizontal row of cards with a title, an optional "more" link and paging arrows on PC. */
-defineProps<{ title?: string; more?: string; itemWidth?: number }>()
+/** Horizontal row of cards with a title, an optional "more" link and paging arrows on PC. `skeleton`: a placeholder title of the real heading's height. */
+defineProps<{ title?: string; more?: string; itemWidth?: number; skeleton?: boolean }>()
 const track = ref<HTMLElement>()
 const overflow = ref(false)
 const update = () => { if (track.value) overflow.value = track.value.scrollWidth > track.value.clientWidth + 2 }
@@ -15,13 +15,18 @@ onMounted(() => {
   resize.observe(track.value)
 })
 onUnmounted(() => { changes.disconnect(); resize.disconnect() })
+// A kept-alive page is taken out of the document while hidden, which resets the row's scroll: keep it.
+let left = 0
+onDeactivated(() => { left = track.value?.scrollLeft || 0 })
+onActivated(() => { if (track.value && left) track.value.scrollLeft = left })
 const page = (dir: number) => track.value?.scrollBy({ left: dir * track.value.clientWidth * 0.85, behavior: 'smooth' })
 </script>
 
 <template>
   <section class="sr">
-    <div v-if="title || $slots.head" class="sr-h">
-      <slot name="head"><h2>{{ title }}</h2></slot>
+    <div v-if="title || skeleton" class="sr-h">
+      <h2 v-if="skeleton"><span class="skel skel-t" style="width: 180px">&nbsp;</span></h2>
+      <h2 v-else>{{ title }}</h2>
       <RouterLink v-if="more" :to="more" class="more">更多</RouterLink>
       <div v-if="overflow" class="arrows hide-sm">
         <button class="btn ghost icon sm" aria-label="向左" @click="page(-1)"><ChevronLeft :size="16" /></button>
