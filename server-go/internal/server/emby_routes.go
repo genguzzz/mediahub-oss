@@ -119,13 +119,16 @@ func (s *S) embyLatest(w http.ResponseWriter, r *http.Request) (any, error) {
 	} else if !adult {
 		views, err := s.Emby.VirtualFolders(ctx)
 		if err != nil {
-			slog.Warn("emby views failed", "mod", "emby", "err", err)
+			return nil, err
 		}
 		for _, v := range views {
 			if !isAdultLib(v.Name) {
 				parents = append(parents, v.ItemID)
 			}
 		}
+	}
+	if len(parents) == 0 && !adult {
+		return map[string]any{"items": []embyBriefT{}}, nil
 	}
 	if len(parents) == 0 {
 		parents = []string{""}
@@ -156,6 +159,9 @@ func (s *S) embyLatest(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	items := make([]embyBriefT, 0, len(all))
 	for _, i := range all {
+		if !adult && inAdultLib(i.Path) {
+			continue
+		}
 		items = append(items, embyBrief(i))
 	}
 	return map[string]any{"items": items}, nil
@@ -286,8 +292,20 @@ func (s *S) embyItems(w http.ResponseWriter, r *http.Request) (any, error) {
 	if sortKey == "name" {
 		order = "Ascending"
 	}
-	res, err := s.Emby.Items(r.Context(), qv("Recursive", "true", "ParentId", parent, "SearchTerm", term, "IncludeItemTypes", "Movie,Series",
-		"StartIndex", fmt.Sprint(start), "Limit", fmt.Sprint(limit), "SortBy", sortBy, "SortOrder", order, "Fields", embyFields))
+	params := qv("Recursive", "true", "ParentId", parent, "SearchTerm", term, "IncludeItemTypes", "Movie,Series",
+		"StartIndex", fmt.Sprint(start), "Limit", fmt.Sprint(limit), "SortBy", sortBy, "SortOrder", order, "Fields", embyFields)
+	uid := s.Emby.UserID()
+	if uid != "" {
+		params.Set("UserId", uid)
+		params.Set("EnableUserData", "true")
+	}
+	if q.Bool("favorites") {
+		if uid == "" {
+			return nil, httpx.Errf(503, "服务端还没登录 Emby 用户")
+		}
+		params.Set("Filters", "IsFavorite")
+	}
+	res, err := s.Emby.Items(r.Context(), params)
 	if err != nil {
 		return nil, err
 	}
@@ -325,7 +343,13 @@ func (s *S) embyItem(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	ctx := r.Context()
-	res, err := s.Emby.Items(ctx, qv("Ids", id, "Fields", embyFields+",Overview,Genres,CommunityRating,Status"))
+	uid := s.Emby.UserID()
+	params := qv("Ids", id, "Fields", embyFields+",Overview,Genres,CommunityRating,Status")
+	if uid != "" {
+		params.Set("UserId", uid)
+		params.Set("EnableUserData", "true")
+	}
+	res, err := s.Emby.Items(ctx, params)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +360,12 @@ func (s *S) embyItem(w http.ResponseWriter, r *http.Request) (any, error) {
 	seasons := []seasonGroup{}
 	if it.Type == "Series" {
 		var eps emby.Items
-		if err := s.Emby.Get(ctx, "/Shows/"+id+"/Episodes", qv("Fields", "ProviderIds,DateCreated,Path,PremiereDate", "EnableImageTypes", "Primary"), &eps); err != nil {
+		epParams := qv("Fields", "ProviderIds,DateCreated,Path,PremiereDate", "EnableImageTypes", "Primary")
+		if uid != "" {
+			epParams.Set("UserId", uid)
+			epParams.Set("EnableUserData", "true")
+		}
+		if err := s.Emby.Get(ctx, "/Shows/"+id+"/Episodes", epParams, &eps); err != nil {
 			return nil, err
 		}
 		by := map[int][]embyBriefT{}
@@ -369,7 +398,7 @@ func (s *S) embyItem(w http.ResponseWriter, r *http.Request) (any, error) {
 	if len(it.BackdropImageTags) > 0 && it.BackdropImageTags[0] != "" {
 		d.Backdrop = &imgRef{it.ID, it.BackdropImageTags[0]}
 	}
-	return map[string]any{"item": d, "seasons": seasons}, nil
+	return map[string]any{"item": d, "seasons": seasons, "canTrack": uid != ""}, nil
 }
 
 // ---------- activity ----------

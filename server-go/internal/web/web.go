@@ -1,12 +1,11 @@
-// Package web: the built-in web UI. It serves the single-page app (plain HTML + JS modules, no build step) at
-// / and /web/..., the Emby proxy at /emby/... (playback through the gateway, Emby key added server-side), and the
-// Emby 管理 API under /v1/embyadmin (admin.go). See README.md in this folder.
+// Package web: the built-in web UI. It serves the Vue single-page app built into server-go/web/dist (embedded,
+// see web/embed.go) at / and /web/..., the Emby proxy at /emby/... (playback through the gateway, Emby key added
+// server-side), and the Emby 管理 API under /v1/embyadmin (admin.go). See README.md in this folder.
 package web
 
 import (
 	"bytes"
 	"crypto/subtle"
-	"embed"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -21,37 +20,43 @@ import (
 	"github.com/genguzzz/mediahub-oss/server-go/internal/config"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/emby"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/httpx"
+	webdist "github.com/genguzzz/mediahub-oss/server-go/web"
 )
-
-//go:embed static
-var embedded embed.FS
 
 // Register adds this package's routes.
 func Register(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 	var files fs.FS
 	if cfg.WebDir != "" {
-		files = os.DirFS(cfg.WebDir) // development: edit files without rebuilding
+		files = os.DirFS(cfg.WebDir) // a dist folder on disk (e.g. web/dist after `npm run build`), no Go rebuild
 		slog.Info("web ui from disk", "mod", "web", "dir", cfg.WebDir)
 	} else {
-		files, _ = fs.Sub(embedded, "static")
+		files, _ = fs.Sub(webdist.Dist, "dist")
 	}
-	static := http.StripPrefix("/web/", http.FileServer(http.FS(files)))
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+	index := func(w http.ResponseWriter, r *http.Request) {
 		b, err := fs.ReadFile(files, "index.html")
 		if err != nil {
-			http.Error(w, "web ui missing", 500)
+			http.Error(w, "web ui missing: run npm run build in server-go/web", 500)
 			return
 		}
 		h := w.Header()
 		h.Set("content-type", "text/html; charset=utf-8")
 		h.Set("cache-control", "no-cache")
 		h.Set("x-content-type-options", "nosniff")
-		h.Set("referrer-policy", "same-origin")
+		h.Set("referrer-policy", "no-referrer")
 		_, _ = w.Write(b)
-	})
+	}
+	// dist/index.html plus dist/web/{assets,icon.svg}: /web/... maps to the same path inside dist.
+	static := http.FileServer(http.FS(files))
+	mux.HandleFunc("GET /{$}", index)
+	mux.HandleFunc("GET /web/{$}", index)
 	mux.HandleFunc("GET /web/", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("cache-control", "no-cache") // small files; revalidated by Last-Modified / ETag-less 304
-		w.Header().Set("x-content-type-options", "nosniff")
+		h := w.Header()
+		if strings.HasPrefix(r.URL.Path, "/web/assets/") {
+			h.Set("cache-control", "public, max-age=31536000, immutable") // file names carry a content hash
+		} else {
+			h.Set("cache-control", "no-cache")
+		}
+		h.Set("x-content-type-options", "nosniff")
 		static.ServeHTTP(w, r)
 	})
 	mux.Handle("/emby/", embyProxy(cfg))
@@ -60,18 +65,48 @@ func Register(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 
 // ---------- /emby proxy ----------
 
-// requestToken reads the app token like the /v1 middleware: bearer header, ?token= or the mh_token cookie.
+// Only media reads support query authentication.
 func requestToken(r *http.Request) string {
-	if a := r.Header.Get("authorization"); strings.HasPrefix(a, "Bearer ") {
-		return strings.TrimPrefix(a, "Bearer ")
+	if a := r.Header.Get("Authorization"); a != "" {
+		if t, ok := strings.CutPrefix(a, "Bearer "); ok {
+			return t
+		}
+		return ""
 	}
-	if t := r.URL.Query().Get("token"); t != "" {
-		return t
-	}
-	if c, err := r.Cookie("mh_token"); err == nil {
-		return c.Value
+	if r.Method == "GET" || r.Method == "HEAD" {
+		return r.URL.Query().Get("token")
 	}
 	return ""
+}
+
+// Native HLS does not inherit query parameters for nested playlists or segments.
+// Only propagate credentials to relative references inside the media proxy.
+var playlistURI = regexp.MustCompile(`URI="([^"]+)"`)
+
+func playlist(body []byte, base *url.URL, token string) []byte {
+	link := func(raw string) string {
+		u, err := url.Parse(raw)
+		if err != nil || u.IsAbs() || u.Host != "" || strings.Contains(raw, "\\") || !strings.HasPrefix(base.ResolveReference(u).Path, "/emby/Videos/") {
+			return raw
+		}
+		q := u.Query()
+		q.Set("token", token)
+		u.RawQuery = q.Encode()
+		return u.String()
+	}
+	lines := strings.Split(string(body), "\n")
+	for i, l := range lines {
+		line := strings.TrimSpace(l)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			lines[i] = playlistURI.ReplaceAllStringFunc(l, func(v string) string { return `URI="` + link(v[5:len(v)-1]) + `"` })
+		} else {
+			lines[i] = link(line)
+		}
+	}
+	return []byte(strings.Join(lines, "\n"))
 }
 
 var embyQueryAuth = []string{"token", "api_key", "X-Emby-Token", "x-emby-token", "ApiKey"}
@@ -115,6 +150,9 @@ func embyProxy(cfg *config.Config) http.Handler {
 		FlushInterval: -1,
 		ModifyResponse: func(res *http.Response) error {
 			res.Header.Del("set-cookie")
+			res.Header.Del("Access-Control-Allow-Origin")
+			res.Header.Del("Access-Control-Allow-Credentials")
+			res.Header.Set("Cache-Control", "private, no-store")
 			if loc := res.Header.Get("location"); loc != "" {
 				loc = scrub(loc)
 				if strings.HasPrefix(loc, cfg.EmbyPlayURL+"/") { // the gateway's own address → same origin
@@ -124,16 +162,23 @@ func embyProxy(cfg *config.Config) http.Handler {
 			}
 			ct := strings.ToLower(res.Header.Get("content-type"))
 			textual := strings.Contains(ct, "json") || strings.Contains(ct, "mpegurl") || strings.HasPrefix(ct, "text/") || strings.Contains(ct, "xml")
-			if key == "" || !textual || res.ContentLength > 16<<20 {
+			manifest := strings.Contains(ct, "mpegurl") || strings.HasSuffix(res.Request.URL.Path, ".m3u8")
+			if !textual && !manifest {
 				return nil
 			}
 			// Playlists and PlaybackInfo can echo the key in URLs; drop it before it reaches the browser.
-			b, err := io.ReadAll(io.LimitReader(res.Body, 16<<20))
+			b, err := io.ReadAll(io.LimitReader(res.Body, (16<<20)+1))
 			res.Body.Close()
 			if err != nil {
 				return err
 			}
+			if len(b) > 16<<20 {
+				return io.ErrShortBuffer
+			}
 			b = []byte(scrub(string(b)))
+			if manifest {
+				b = playlist(b, res.Request.URL, cfg.AppToken)
+			}
 			res.Body = io.NopCloser(bytes.NewReader(b))
 			res.ContentLength = int64(len(b))
 			res.Header.Set("content-length", strconv.Itoa(len(b)))
@@ -146,12 +191,16 @@ func embyProxy(cfg *config.Config) http.Handler {
 		},
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if subtle.ConstantTimeCompare([]byte(requestToken(r)), []byte(cfg.AppToken)) != 1 {
+		if !strings.HasPrefix(r.URL.Path, "/emby/Videos/") || !(r.Method == "GET" || r.Method == "HEAD" || r.Method == "DELETE" && r.URL.Path == "/emby/Videos/ActiveEncodings") {
+			http.NotFound(w, r)
+			return
+		}
+		if cfg.AppToken == "" || subtle.ConstantTimeCompare([]byte(requestToken(r)), []byte(cfg.AppToken)) != 1 {
 			httpx.Write(w, 401, map[string]string{"error": "unauthorized"})
 			return
 		}
 		// Ask for identity encoding so text bodies can be scrubbed; video bytes are not compressed anyway.
-		r.Header.Del("accept-encoding")
+		r.Header.Set("accept-encoding", "identity")
 		rp.ServeHTTP(w, r)
 	})
 }

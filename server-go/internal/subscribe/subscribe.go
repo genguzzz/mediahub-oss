@@ -150,11 +150,28 @@ func (m *Manager) Create(ctx context.Context, tmdbid int, kind, title, year stri
 	}
 	m.put(s)
 	slog.Info("subscription added", "mod", "subscribe", "id", s.ID, "tmdbid", tmdbid, "season", season)
-	go func() { _, _ = m.SearchNow(context.Background(), s.ID) }()
+	go func() {
+		if n, err := m.SearchNow(context.Background(), s.ID); err != nil {
+			slog.Warn("subscription search failed", "mod", "subscribe", "id", s.ID, "err", err)
+		} else {
+			slog.Info("subscription searched", "mod", "subscribe", "id", s.ID, "submitted", n)
+		}
+	}()
 	return map[string]any{"ok": true, "message": "已订阅，正在搜索", "id": s.ID}, nil
 }
 
+// A background search can finish after cancellation. Do not re-create a deleted row.
+func (m *Manager) saveExisting(s *Sub) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.Get(s.ID) != nil {
+		m.put(s)
+	}
+}
+
 func (m *Manager) Delete(id int) map[string]any {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.Get(id) == nil {
 		return map[string]any{"ok": false, "message": "订阅不存在"}
 	}
@@ -258,7 +275,7 @@ func (m *Manager) SearchNow(ctx context.Context, id int) (int, error) {
 		if cur.Type == "tv" && cur.Total > 0 && len(have2) >= cur.Total-cur.Start+1 {
 			cur.State = "C"
 		}
-		m.put(cur)
+		m.saveExisting(cur)
 	}()
 	if len(want) == 0 {
 		return 0, nil
@@ -299,6 +316,9 @@ func (m *Manager) SearchNow(ctx context.Context, id int) (int, error) {
 			pick["why"] = it.Why
 		}
 		extra := pipeline.Meta{"sub_id": s.ID, "episodes": toAny(eps), "pick": pick}
+		if m.Get(id) == nil {
+			return n, nil
+		}
 		h, _, err := m.d.Pipe.SubmitFor(ctx, md, s.Season, it.Magnet, it.Title, extra)
 		if err != nil {
 			slog.Warn("subscription submit failed", "mod", "subscribe", "id", s.ID, "title", it.Title, "err", err)
@@ -314,7 +334,7 @@ func (m *Manager) SearchNow(ctx context.Context, id int) (int, error) {
 				cur.Note = append(cur.Note, eps...)
 			}
 			cur.LastUpdate = time.Now().Format("2006-01-02 15:04:05")
-			m.put(cur)
+			m.saveExisting(cur)
 		}
 		for _, e := range eps {
 			delete(need, e)
@@ -353,7 +373,7 @@ func (m *Manager) onFail(h string, t *pipeline.Task, reason string) {
 	}
 	cur.Note = keep
 	cur.State = "R"
-	m.put(cur)
+	m.saveExisting(cur)
 	slog.Info("subscription episodes released after failure", "mod", "subscribe", "id", id, "hash", h[:8], "reason", reason)
 }
 

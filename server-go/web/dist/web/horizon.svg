@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 800">
+ <defs>
+  <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#030b19"/><stop offset=".64" stop-color="#235871"/><stop offset="1" stop-color="#06121b"/></linearGradient>
+  <radialGradient id="haze"><stop stop-color="#ffdea3"/><stop offset=".3" stop-color="#db8766" stop-opacity=".85"/><stop offset=".63" stop-color="#507583" stop-opacity=".6"/><stop offset="1" stop-color="#123e50" stop-opacity="0"/></radialGradient>
+  <linearGradient id="moon" x2=".3" y2="1"><stop stop-color="#fff6d9"/><stop offset="1" stop-color="#ffaa6f"/></linearGradient>
+  <linearGradient id="lake" x2="0" y2="1"><stop stop-color="#719496"/><stop offset="1" stop-color="#092132"/></linearGradient>
+  <pattern id="stars" width="321" height="210" patternUnits="userSpaceOnUse"><path d="M23 19h2m111 44h1m65 33h2m-79 87h1m155 -157h1m-201 65h1m210 70h2m-240 10h1" stroke="#ffeace" stroke-width="1.5"/></pattern>
+  <filter id="noise"><feTurbulence type="fractalNoise" baseFrequency=".52" numOctaves="3" stitchTiles="stitch"/></filter>
+ </defs>
+ <path fill="url(#sky)" d="M0 0h1600v800H0z"/>
+ <path fill="url(#stars)" opacity=".55" d="M0 0h1600v414H0z"/>
+ <ellipse cx="1130" cy="408" rx="700" ry="508" fill="url(#haze)"/>
+ <circle cx="1130" cy="360" r="166" fill="url(#moon)"/>
+ <path fill="#735663" opacity=".56" d="M0 513L407 323 772 432 887 398 924 411 952 402 1036 452 1100 420 1156 457 1281 404 1353 442 1488 345 1600 428V600H0Z"/>
+ <path fill="#305364" d="M0 318L572 318 875 461 920 454 1030 503 1112 496 1148 508 1224 475 1261 482 1338 431 1387 450 1600 315V600H0Z"/>
+ <path fill="url(#lake)" d="M0 525H1600V800H0Z"/>
+ <path fill="#ffc180" opacity=".65" d="M1030 529h214l-105 6 40 3-91 5 113 5-106 5 78 6-71 6 122 9-192 3 114-10-82-13 58-6-79-6 34-5Z"/>
+ <path fill="#122f40" d="M0 221L493 282 634 401 788 434 890 493 1031 531 857 543 789 579 0 633ZM1600 300L1468 379 1412 398 1315 490 1190 537 1406 562 1600 650Z"/>
+ <path fill="#081923" d="M0 336L463 389 727 507 818 541 923 555 1030 596 1103 591 1151 615 1368 678 1600 675V800H0Z"/>
+ <path fill="#050e18" d="M1600 468L1451 532 1382 590 1211 624 1145 681 800 800H1600Z"/>
+ <g fill="#07131a"><circle cx="1076" cy="546" r="5"/><path d="M1070 551l11-1 4 25-4 1 1 18h-4l-2-16-4 16-4-1 2-22-4 2Z"/></g>
+ <path filter="url(#noise)" opacity=".105" d="M0 0h1600v800H0z"/>
+</svg>

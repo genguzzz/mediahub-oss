@@ -1,4 +1,4 @@
-# mediahub Go server: one static binary (web UI embedded) on a small Alpine base.
+# mediahub Go server: one static binary on a small Alpine base. The web UI (web/dist, built with npm and committed) is embedded.
 FROM golang:1.26-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./

@@ -104,6 +104,8 @@ type embyBriefT struct {
 	Added    *string `json:"added"`
 	Count    *int    `json:"count"`
 	Scraped  bool    `json:"scraped"`
+	Favorite bool    `json:"favorite,omitempty"`
+	Watched  bool    `json:"watched,omitempty"`
 }
 
 func strPtr(s string) *string {
@@ -134,6 +136,8 @@ func embyBrief(i emby.Item) embyBriefT {
 	} else {
 		b.Count = i.ChildCount
 	}
+	b.Watched, _ = i.UserData["Played"].(bool)
+	b.Favorite, _ = i.UserData["IsFavorite"].(bool)
 	b.Scraped = i.ImageTags["Primary"] != "" && len(i.ProviderIds) > 0
 	return b
 }

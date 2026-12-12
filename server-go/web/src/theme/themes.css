@@ -1,0 +1,76 @@
+/*
+ * Color themes. Each theme is one [data-theme] block that sets every variable below; add a theme by copying a
+ * block and registering it in theme/index.ts. Names describe roles, not hues.
+ */
+:root, html[data-theme="dark"] {
+  --bg-0: #090f19;       /* app background */
+  --bg-1: #101a28;       /* panel */
+  --bg-2: #192535;       /* raised / hover */
+  --bg-3: #233147;       /* input / selected */
+  --line: #ffffff12;     /* hairline */
+  --line-2: #ffffff24;   /* stronger border (inputs, chips) */
+  --text-1: #fafafa;
+  --text-2: #c1ccdb;
+  --text-3: #93a4ba;
+  --text-4: #7b8da6;
+  --up: #25a750;   --up-bg: rgba(37, 167, 80, 0.14);
+  --down: #ff8294; --down-bg: rgba(202, 63, 100, 0.14);
+  --warn: #f7a600; --warn-bg: rgba(247, 166, 0, 0.12);
+  --accent: #59f0ce; --accent-bg: rgba(68, 238, 201, 0.1); --on-accent: #000; --accent-ink: #59f0ce;
+  --info: #5b9bff; --info-bg: rgba(91, 155, 255, 0.14);
+  --on-solid: #fff;      /* text on --up / --down / --info fills */
+  --on-warn: #000;
+  --gold: #f5c542;
+  --scrim: rgba(0, 0, 0, .55);
+  --shadow: 0 16px 48px rgba(0, 0, 0, .5);
+  --card-shadow: 0 10px 28px rgba(0, 0, 0, .35);
+  --raise-shadow: 0 1px 3px rgba(0, 0, 0, .25);
+  --art-placeholder: linear-gradient(145deg, #1b3d49, #131f39 60%, #1f3446);
+  --art-placeholder-ink: #c3d8e2;
+  --glass: rgba(9, 15, 25, .97);
+  --hover: rgba(255, 255, 255, .04);
+  /* hero (home spotlight, login): artwork placeholder and the wash that keeps copy readable */
+  --hero-base: #091522;
+  --hero-wash: linear-gradient(90deg, #040c18f5 0%, #060e1dba 30%, #08122421 72%), linear-gradient(0deg, #02061388, transparent 48%);
+  --hero-wash-sm: linear-gradient(0deg, #050d1bf5 7%, #060c19bb 35%, transparent 85%);
+  --hero-kicker: #78f7d7;
+  --hero-highlight: #ffda84;
+  --hero-copy: #dbe3ef;
+  color-scheme: dark;
+}
+html[data-theme="light"] {
+  --bg-0: #f4f4f5;
+  --bg-1: #ffffff;
+  --bg-2: #f0f0f1;
+  --bg-3: #e7e7e9;
+  --line: #e6e6e8;
+  --line-2: #d0d0d4;
+  --text-1: #111111;
+  --text-2: #3f3f46;
+  --text-3: #71717a;
+  --text-4: #a1a1aa;
+  --up: #1a8f42;   --up-bg: rgba(26, 143, 66, 0.12);
+  --down: #c2334f; --down-bg: rgba(194, 51, 79, 0.1);
+  --warn: #b86e00; --warn-bg: rgba(247, 166, 0, 0.16);
+  --accent: #59f0ce; --accent-bg: rgba(12, 156, 133, 0.14); --on-accent: #000; --accent-ink: #007163;
+  --info: #2563eb; --info-bg: rgba(37, 99, 235, 0.1);
+  --on-solid: #fff;
+  --on-warn: #000;
+  --gold: #f5c542;
+  --scrim: rgba(0, 0, 0, .35);
+  --shadow: 0 16px 40px rgba(0, 0, 0, .14);
+  --card-shadow: 0 10px 24px rgba(0, 0, 0, .16);
+  --raise-shadow: 0 1px 3px rgba(0, 0, 0, .12);
+  --art-placeholder: linear-gradient(145deg, #dbe7ea, #e4e7ef 60%, #dde4ea);
+  --art-placeholder-ink: #5b6b78;
+  --glass: rgba(255, 255, 255, .92);
+  --hover: rgba(0, 0, 0, .04);
+  /* the hero stays dark in both themes: its copy sits on artwork */
+  --hero-base: #091522;
+  --hero-wash: linear-gradient(90deg, #040c18f5 0%, #060e1dba 30%, #08122421 72%), linear-gradient(0deg, #02061388, transparent 48%);
+  --hero-wash-sm: linear-gradient(0deg, #050d1bf5 7%, #060c19bb 35%, transparent 85%);
+  --hero-kicker: #78f7d7;
+  --hero-highlight: #ffda84;
+  --hero-copy: #dbe3ef;
+  color-scheme: light;
+}

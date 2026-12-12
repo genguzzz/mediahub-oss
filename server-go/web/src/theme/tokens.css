@@ -1,0 +1,45 @@
+/*
+ * Theme-independent design tokens: type scale, shape, motion, layout, and the "on media" layer used on top of
+ * posters, backdrops and video (always light text on a dark scrim, whatever the theme).
+ * Colors that change with the theme live in themes.css. Components use only var(--…), never literal colors.
+ */
+:root {
+  --font-ui: -apple-system, system-ui, "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --fs-xs: 12px; --fs-sm: 13px; --fs-md: 14px; --fs-lg: 16px; --fs-xl: 19px; --fs-2xl: 25px; --fs-3xl: 28px;
+
+  --radius-xs: 4px;   /* tags */
+  --radius-sm: 6px;   /* small buttons, menu items */
+  --radius-md: 8px;   /* buttons, inputs, inner boxes */
+  --radius-lg: 12px;  /* popovers, detail posters */
+  --radius: 14px;     /* panels, dialogs */
+  --radius-card: 13px;/* posters and media cards */
+  --radius-pill: 999px;
+
+  --ease: ease; --dur-fast: .12s; --dur: .18s;
+  --ease-out: cubic-bezier(.22, .61, .36, 1);
+  --dur-out: .12s; --dur-in: .26s; --dur-slow: .9s; /* page out / page in / backdrop crossfade */
+  --enter-shift: 8px;
+  --lift: translateY(-3px); /* card hover */
+
+  --gutter: max(4vw, (100vw - 1620px)/2, env(safe-area-inset-left), env(safe-area-inset-right));
+  --header-h: 70px;
+  --poster-min: 158px;
+
+  /* on media: text and controls drawn over artwork or video */
+  --media-ink: #fff;
+  --media-ink-2: rgba(255, 255, 255, .72);
+  --media-ink-3: rgba(255, 255, 255, .44);
+  --media-glass: rgba(255, 255, 255, .13);
+  --media-glass-hover: rgba(255, 255, 255, .25);
+  --media-line: rgba(255, 255, 255, .16);
+  --media-track: rgba(255, 255, 255, .22);
+  --media-chip: rgba(20, 20, 20, .72);
+  --media-panel: rgba(20, 20, 20, .88);
+  --media-bg: #000;
+  --media-scrim: rgba(0, 0, 0, .55);
+  --media-scrim-strong: rgba(0, 0, 0, .82);
+  --media-shadow: 0 8px 24px rgba(0, 0, 0, .4);
+  --media-text-shadow: 0 2px 28px rgba(0, 0, 0, .33);
+}
+@media (max-width: 900px) { :root { --header-h: 58px; } }

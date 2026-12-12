@@ -1,13 +1,28 @@
 # Web UI (`internal/web`)
 
-A single-page app built from plain HTML, JS modules and CSS. It has no build step and no npm. The files under `static/` are embedded into the binary with `embed.FS`. Set `WEB_DIR=/path/to/server-go/internal/web/static` to serve them from disk while developing. The only vendored library is `static/vendor/hls.light.min.js` (hls.js 1.6.16, Apache-2.0, license header kept). It is loaded only when HLS transcoding is used.
+A Vue 3 single-page app in [`server-go/web/`](../../web/) (Vite, TypeScript, reka-ui, lucide icons, hls.js; the same stack as an iOS build through Capacitor). The built files in `web/dist/` are committed and embedded into the binary (`web/embed.go`, `//go:embed all:dist`), so `go build` and the Dockerfile need no Node.
+
+## Build
+
+```sh
+cd server-go/web
+npm ci
+npm run dev      # Vite on :5173, proxies /v1 and /emby to MEDIAHUB_API (default http://127.0.0.1:8793)
+npm run build    # vue-tsc type check, then dist/ — commit dist/ with the source change
+```
+
+`WEB_DIR=/path/to/server-go/web/dist` serves a build from disk without rebuilding the Go binary. `dist/index.html` is served at `/` and `/web/`; hashed files under `/web/assets/` are cached for a year, everything else is `no-cache`.
+
+### iOS (Capacitor)
+
+`web/capacitor.config.ts` (placeholder app id `com.example.mediahub`, `webDir: dist`) is ready for `npx cap add ios`; the native project is not in this repo. In the app (`src/native.ts`, `isNative`) the login screen also asks for the server address, stored in `localStorage` (`mh_server`); every `/v1` call goes to that origin with `Authorization: Bearer`. Every URL is built by `apiUrl()`; images, video and subtitles go through `mediaUrl()`, which adds `?token=` (an `<img>` or `<video>` cannot send a header). The server answers CORS for any origin, as the Node server did (`cmd/mediahub` middleware: `access-control-allow-origin: *`, OPTIONS → 204): auth is a bearer token, never a cookie, so this covers `capacitor://localhost` and the app's web preview without exposing anything. Direct play redirects to the CDN, so the `<video>` element has no `crossorigin` attribute.
 
 ## Routes (Go)
 
 | Route | Auth | What |
 |---|---|---|
-| `GET /`, `GET /web/...` | none | `index.html` and the static files |
-| `ANY /emby/...` | APP_TOKEN (bearer, `?token=` or `mh_token` cookie, checked here) | Reverse proxy to `EMBY_PLAY_URL`. Before forwarding it strips the token, cookies and any `api_key` and adds `X-Emby-Token` server-side. Redirects (playback 302 to the CDN) go to the browser and are not followed. The key is scrubbed from text bodies (m3u8, JSON) and from `Location`. |
+| `GET /`, `GET /web/`, `GET /web/...` | none | `index.html` and the built assets |
+| `GET/HEAD /emby/Videos/...`, `DELETE /emby/Videos/ActiveEncodings` | APP_TOKEN (bearer, or `?token=` on GET/HEAD, checked here); every other `/emby` path is 404 | Reverse proxy to `EMBY_PLAY_URL` for playback only. HLS playlists get the token added to their relative segment and playlist links. Before forwarding it strips the token, cookies and any `api_key` and adds `X-Emby-Token` server-side. Redirects (playback 302 to the CDN) go to the browser and are not followed. The key is scrubbed from text bodies (m3u8, JSON) and from `Location`. |
 | `GET /v1/embyadmin/info` | /v1 middleware | `/System/Info` and whether the server is signed in as the app's Emby user |
 | `GET /v1/embyadmin/sessions` | 〃 | `/Sessions` with something playing (item, position, transcode reasons) |
 | `GET /v1/embyadmin/libraries` | 〃 | `/Library/VirtualFolders` with movie, series and episode counts and scan progress |
@@ -27,23 +42,52 @@ Ids are checked against `^\w+$`. Errors use `httpx.Errf` with Chinese messages.
 
 ## Auth in the browser
 
-The access token is entered once and stored in `localStorage`. It is also set as the cookie `mh_token` (`path=/; SameSite=Strict`, plus `Secure` on https), only so that `<img>`, `<video>`, `<track>` and `/emby` work. Every `/v1` fetch, including the SSE search stream, which is read with `fetch` and not `EventSource`, sends `Authorization: Bearer`. A 401 clears the token and shows the login form again. The Emby key and the token never appear in the HTML or JS.
+The access token is entered once and stored in `localStorage` (no cookie; an old `mh_token` cookie is expired on start). Every `/v1` fetch, including the SSE search stream (read with `fetch`, not `EventSource`), sends `Authorization: Bearer`. `?token=` is accepted only on GET/HEAD of `/v1/img/...`, `/v1/subs/file` and `/emby/Videos/...`, the URLs an `<img>`, `<video>` or `<track>` loads. A 401 clears the token and shows the login form again. The Emby key and the token never appear in the HTML or JS.
 
-## Pages (`static/js/pages/*.js`, hash router in `main.js`)
+## Front-end structure
+
+```
+web/src/
+  theme/tokens.css   theme-independent tokens: type scale, radii, motion, gutter, the "on media" layer
+  theme/themes.css   color themes, one [data-theme] block each
+  theme/index.ts     theme registry (THEMES) and applyTheme()
+  style.css          base elements and shared classes (.btn, .panel, .tag, .posters, .skel, page transitions)
+  components/ui/     primitives on reka-ui (Modal, Select, Tabs, Segmented, Img, ErrorBox, Empty, SlideRow …)
+  components/        app parts (PosterCard → MediaCard / EmbyCard, Widget, TaskCard, dialogs, NavDrawer, Spotlight)
+  views/             one file per route (router.ts)
+  api.ts store.ts native.ts actions.ts fmt.ts composables/
+```
+
+**Restyling.** Components use only `var(--…)`: no literal colors, and radii come from `--radius-*`. Artwork overlays use the `--media-*` tokens (light text on a dark scrim in every theme), and the home spotlight and login use `--hero-*`. A new look is a new block in `themes.css` plus an entry in `THEMES`; Settings and the header toggle pick it up. Shape, type and motion change in `tokens.css` for all themes at once.
+
+**Loading without jumps.** Every list shows a placeholder with the size of what replaces it: `<PosterCard skeleton>` has the same artwork, title and subtitle boxes as a real card, detail pages render the hero frame with placeholder blocks, and dashboard cards reserve their usual height (`Widget` `minH`). The scrollbar's space is always reserved (`scrollbar-gutter: stable`). Measured with the Layout Instability API, with every request slowed by 1.5 s: cumulative layout shift is 0 on every page at 1440×900 and 375×812, except about 0.003 on the dashboard.
+
+**Motion.** Routes fade out in 120 ms and settle in over 260 ms (`.route-*` in `style.css`). Images fade in when loaded, the home spotlight crossfades its backdrops and advances every 8 s (paused on hover), dialogs rise in, and the mobile menu slides in from the right. All durations are tokens, and `prefers-reduced-motion` turns them off.
+
+**Navigation.** On PC the header shows 首页 / 媒体库 / 发现 / 订阅 and a 更多 menu. Below 900 px those four are a bottom tab bar, and the other pages are in a menu sheet behind the menu button at the top right (`NavDrawer`). Both menus use the same grouped list in `App.vue`.
+
+**Player.** `#/play/{id}` is full-bleed: the video fills the window, the top bar (title, version, transcode switch, next episode, stream details) floats over it and fades out with the cursor after about 3 s of stillness while playing.
+
+## Pages (`web/src/views/*.vue`, hash router in `web/src/router.ts`)
 
 | Page | Hash | Calls |
 |---|---|---|
+| 首页 | `#/home` | `/v1/emby/home` (resume, next up, the newest items of each library; each row fails on its own), `/v1/discover/trending` |
+| 观看记录 | `#/watch` | `/v1/emby/played?kind=recent\|resume\|played` |
+| 人物 | `#/person/{id}` | `/v1/tmdb/person/{id}` |
 | 仪表盘 | `#/dashboard` | `/v1/emby/played?kind=resume`, `/v1/emby/latest`, `/v1/stats`, `/v1/overview` + `/v1/pipeline`, `/v1/embyadmin/sessions`, `/v1/health` (each card loads and fails on its own; tasks and sessions refresh every 30 s) |
 | 媒体库 | `#/library[/{viewId}]?sort&q&start`, `#/item/{id}` | `/v1/emby/views` (`adult` views hidden unless enabled), `/v1/emby/items` (paged 48), `/v1/emby/item/{id}`. The buttons 刷新元数据 / 识别 use `/v1/embyadmin/items/...`. 删除 calls `/v1/emby/item/{id}/delete` as a dry run, shows the plan, asks for confirmation, then deletes |
 | 播放 | `#/play/{id}` | `/v1/embyadmin/play/{id}`, then a direct stream through `/emby/Videos/{id}/stream?static=true&MediaSourceId=`. The fallback is 转码播放 through `/emby/Videos/{id}/master.m3u8` (native HLS or hls.js). Subtitles come from `/emby/Videos/{id}/{msid}/Subtitles/{i}[/{startTicks}]/Stream.vtt`, progress goes to `/v1/embyadmin/playing`, and the next episode is found through `/v1/emby/item/{seriesId}` |
-| 推荐 | `#/discover?g=`, `#/discover/{id}` | `/v1/discover`, `/v1/discover/{id}?page=`. Douban items without a TMDb id resolve through `/v1/media/resolve` |
+| 探索 | `#/explore?type&genre&network&sort` | `/v1/tmdb/discover` (infinite scroll) |
+| 推荐 | `#/discover`, `#/discover/{id}` | `/v1/discover`, `/v1/discover/{id}?page=`. Douban items without a TMDb id resolve through `/v1/media/resolve` |
 | 作品页 | `#/media/{type}/{id}` | `/v1/media/{type}/{id}`, `/…/related`. 订阅 → `POST /v1/subscriptions`. 自动入库 → `POST /v1/ingest/auto`, polled through `/v1/ingest/auto/{job}` |
 | 搜索 | `#/search?q=` | `/v1/media/search`. The top bar has the same search in a popover (`/` focuses it) |
 | 资源搜索 | `#/resources?tmdbid&type&season&title` (smart) or `?kw=&src=` (raw) | SSE `/v1/search/stream`, `POST /v1/search/stream/more`, `/v1/sources`. A row opens a dialog that calls `POST /v1/ingest` with `dryRun:true` first, then the real submit |
-| 订阅 | `#/subscribe`, `#/subscribe/{id}` | `/v1/subscriptions`, `/v1/subscriptions/{id}`, `POST …/{id}/search`, `DELETE …/{id}` |
-| 入库任务 | `#/tasks?f=&hash=` | `/v1/pipeline` (every 5 s while visible), `…/{hash}/events`, `/files`, `/candidates`, `/reselect`, `/retry {mode}`, `/cancel`, `/delete {files}`, `POST /v1/pipeline/run` |
+| 订阅 | `#/subscribe?type&id=` (`#/subscribe/{id}` redirects) | `/v1/subscriptions`, `/v1/subscriptions/{id}`, `POST …/{id}/search`, `DELETE …/{id}` |
+| 入库任务 | `#/tasks?f=&hash=` | `/v1/pipeline` (every 5 s while visible), `…/{hash}/events`, `/files`, `/candidates`, `/reselect`, `/retry {mode}`, `/cancel`, `/delete {files}`, `POST /v1/pipeline/run`; 黑名单 tab: `/v1/blacklist`, `POST /v1/blacklist/remove` |
+| 下载器 | `#/downloads?t=115\|qb\|openlist` | `/v1/offline` (15 s), `POST /v1/offline/delete`; `/v1/qb?filter=` (5 s), `POST /v1/qb/action`; `/v1/openlist` (10 s) |
 | Emby 管理 | `#/admin/{overview,libraries,users,tasks,log}` | `/v1/embyadmin/*` (tasks poll every 2 s while one is running) |
 | 健康检查 | `#/health` | `/v1/system/status` (shown if the server has it), `/v1/health`, `POST /v1/health/run`, `POST /v1/health/fix` |
-| 设置 | `#/settings` | Token, theme (dark by default), adult content, `POST /v1/cache/clear` |
+| 设定 | `#/settings` | Token (and server address in the app), theme (dark by default), adult content, `POST /v1/cache/clear`, `/v1/config` (read-only), `/v1/system/status` |
 
-Anyone holding APP_TOKEN gets the Emby admin key's rights through `/emby/...` and `/v1/embyadmin`. Treat the token like an Emby admin password.
+Anyone holding APP_TOKEN gets the Emby admin key's rights through `/v1/embyadmin` (and playback through `/emby/Videos`). Treat the token like an Emby admin password.

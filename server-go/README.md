@@ -60,5 +60,6 @@ docker build -t mediahub-go .
 
 ## 已验证 / 未验证
 
-- 已验证（隔离测试栈：真实 Emby 4.10 + OpenList 4.2，本地存储模拟 115）：服务启动、令牌鉴权、Emby 事件连接；`/v1/emby/*`（库、最新、条目、媒体信息、扫描）、`/v1/drive/list`、`/v1/openlist`、`/v1/overview`、`/v1/stats`、`/v1/health`、`/v1/system/status`、`/v1/pipeline`、`/v1/blacklist`、`/v1/history`、`/v1/subscriptions`、`/v1/sources`、`/v1/catalog`、`/admin/config`、OTA manifest；关键词资源搜索（SSE，Nyaa / AnimeTosho / Mikan / 动漫花园）；Web 界面登录、仪表盘、条目页、经 `/emby` 代理播放 strm、资源搜索、Emby 管理页。
-- 未验证（测试环境没有对应账号）：TMDb（作品搜索、详情、发现、智能搜索、订阅、入库计划）、115 离线提交与跟踪、qBittorrent 缓冲、Prowlarr 索引器、FlareSolverr 出口。这些路径有单元测试覆盖的部分（集数解析、步骤/状态、字幕解码），但没有对真服务跑过。
+- 已验证（隔离测试栈：真实 Emby 4.10 + OpenList 4.2，本地存储模拟 115）：服务启动、令牌鉴权、Emby 事件连接；`/v1/emby/*`（库、最新、条目、媒体信息、扫描）、`/v1/drive/list`、`/v1/openlist`、`/v1/overview`、`/v1/stats`、`/v1/health`、`/v1/system/status`、`/v1/pipeline`、`/v1/blacklist`、`/v1/history`、`/v1/subscriptions`、`/v1/sources`、`/v1/catalog`、`/admin/config`、OTA manifest；关键词资源搜索（SSE，Nyaa / AnimeTosho / Mikan / 动漫花园）；TMDb（作品搜索、详情、发现、人物、智能搜索、订阅新建 / 详情 / 取消、入库计划试跑）。
+- Web 界面（`web/`，Vue）：在桌面 1440×900 和手机 375×812 下逐页点过全部页面，控制台无报错；经 `/emby/Videos` 直接播放 strm；把每个请求人为延迟 1.5 秒，用浏览器的布局偏移接口测得各页累计偏移为 0（桌面仪表盘约 0.003）；`capacitor://localhost` 的预检通过。iOS 壳（Xcode 工程、IPA）还没有做。
+- 未验证（测试环境没有对应账号）：115 离线提交与跟踪、qBittorrent 缓冲、Prowlarr 索引器、FlareSolverr 出口。这些路径有单元测试覆盖的部分（集数解析、步骤/状态、字幕解码），但没有对真服务跑过。

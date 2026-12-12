@@ -72,6 +72,7 @@ func Register(ctx context.Context, mux *http.ServeMux, cfg *config.Config, st *s
 	s.registerPipeline(mux)
 	s.registerSubs(mux)
 	s.registerEmby(mux)
+	s.registerHome(mux)
 	s.registerDownloaders(mux)
 	s.registerMisc(mux)
 	s.registerOverview(mux)

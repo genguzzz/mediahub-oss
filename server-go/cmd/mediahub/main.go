@@ -75,15 +75,10 @@ func tokenOK(r *http.Request, want string) bool {
 	if got == auth {
 		got = ""
 	}
-	if got == "" {
-		got = r.URL.Query().Get("token") // the web UI's <video>/<img> and EventSource cannot send headers
-		if got == "" {
-			if c, err := r.Cookie("mh_token"); err == nil {
-				got = c.Value
-			}
-		}
+	if auth == "" && (r.Method == "GET" || r.Method == "HEAD") && (strings.HasPrefix(r.URL.Path, "/v1/img/") || r.URL.Path == "/v1/subs/file") {
+		got = r.URL.Query().Get("token")
 	}
-	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+	return want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
 type recorder struct {
@@ -110,11 +105,13 @@ func middleware(cfg *config.Config, next http.Handler) http.Handler {
 		r = httpx.WithRequestID(r, rid)
 		h := w.Header()
 		h.Set("x-request-id", rid)
-		h.Set("access-control-allow-origin", "*")
-		h.Set("access-control-expose-headers", "x-request-id, x-cache-epoch, x-cache-max-age, x-config-version")
+		// Any origin (as the Node server): auth is a bearer token, never a cookie, so a foreign page gains nothing.
+		// Covers the iOS shell (capacitor://localhost) and the app's web preview build.
+		h.Set("Access-Control-Allow-Origin", "*")
+		h.Set("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, x-request-id, x-cache-epoch, x-cache-max-age, x-config-version")
 		if r.Method == "OPTIONS" {
-			h.Set("access-control-allow-methods", "GET,POST,PUT,DELETE")
-			h.Set("access-control-allow-headers", "authorization,content-type,x-request-id,x-app-version")
+			h.Set("access-control-allow-methods", "GET,HEAD,POST,PUT,DELETE,OPTIONS")
+			h.Set("access-control-allow-headers", "authorization,content-type,x-request-id,x-app-version,range")
 			h.Set("access-control-max-age", "86400")
 			w.WriteHeader(204)
 			return
