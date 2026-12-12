@@ -85,7 +85,7 @@ People sign in with their **Emby accounts**; there is no user database of our ow
 - **CSRF**: the cookie is SameSite=Strict, CORS never allows credentials, and a cookie-authenticated POST/PUT/DELETE (and a cookie sign-in) must come from this origin (`Origin` / `Sec-Fetch-Site`), otherwise 403 请求来源不对.
 - **Logs** name the user and the action, never a password or token.
 
-**Who may call what.** `APP_TOKEN` (Bearer) is an admin credential for scripts, the iOS app and the owner: everything under `/v1` as before, acting as the server's app Emby user (`EMBY_USER`). An Emby administrator's session has the same reach, acting as themselves. Any other session gets playback and browsing only (`auth.UserAllowed`): `/v1/session`, `/v1/auth/*`, `/v1/emby/{home,views,latest,played,items}`, `/v1/emby/item/{id}` and its `/state`, `/v1/embyadmin/play/*`, `/stream/{id}/link`, `/playing`, `/v1/img/*`, `/v1/media|tmdb|discover/*`, `/v1/reviews`, and `/emby/Videos/...`. Everything else (ingest, tasks, downloaders, health and system status, settings and config, Emby 管理, invites, users) answers 403 需要管理员权限.
+**Who may call what.** `APP_TOKEN` (Bearer) is an admin credential for scripts, the iOS app and the owner: everything under `/v1` as before, acting as the server's app Emby user (`EMBY_USER`). An Emby administrator's session has the same reach, acting as themselves. Any other session gets playback and browsing only (`auth.UserAllowed`): `/v1/session`, `/v1/auth/*`, `/v1/emby/{home,views,latest,played,items,filters}`, `/v1/emby/item/{id}` and its `/state`, `/v1/embyadmin/play/*`, `/stream/{id}/link`, `/playing`, `/v1/img/*`, `/v1/media|tmdb|discover/*`, `/v1/reviews`, and `/emby/Videos/...`. Everything else (ingest, tasks, downloaders, health and system status, settings and config, Emby 管理, invites, users) answers 403 需要管理员权限.
 
 **Per-user data.** Resume positions, played state and favourites, the home rows 继续观看 / 接着追剧, 观看记录, library views and items (`UserId` set, so Emby applies the user's library access), the player's position and progress reports, and the `/emby` proxy all use the signed-in user's Emby identity and token (`emby.Identity` in the request context; `Client.UID`, `UserGet`, `UserSend`, `UserItems`, `UserViews`). Shared caches (library lookups, images) keep using the admin key. For a session, `adult=1` counts only when that user's own 成人内容 setting is on.
 
@@ -128,6 +128,24 @@ How it plays, and why (measured against a 115 strm library):
 - **字幕时间偏移** (`player/subOffset.ts`, `components/player/SubTiming.vue`): −0.5 / −0.1 / +0.1 / +0.5 s under 字幕 with the current value (字幕提前 1.5 秒 / 字幕延后 0.5 秒) and 重置; Z / X and Shift+Z / Shift+X do the same and show the value on the video. It applies live: text cues are moved on the hidden track (each cue keeps its own time), JASSUB gets it as `timeOffset` and redraws when paused. Remembered per item in `localStorage` (`mh_sub_offset_<itemId>`).
 - No silent retries: a failed direct play (for example an expired CDN link after a long pause) shows 重试 / 改用 Emby 转码.
 
+## 媒体库: sorting and filtering
+
+One row at the top: search, sort (field + a 升序 / 降序 toggle) and 筛选. Both menus are reka **Popovers (non-modal)**: a modal Select locks the body's scroll, which hid the scrollbar and added `padding-right`, so the grid narrowed and right-aligned controls moved by the scrollbar's width (measured at 1280 px: the 4th card moved 5 px, cards shrank 1.7 px, the search box moved 10 px). Now nothing moves (0 px on every rect). The filter count sits on the button's corner, so it never changes the button's width. Active filters show as removable chips under the library tiles with 清除全部. Every choice is in the URL query (reload, back and forward keep it); a change keeps the old grid, dimmed, with a thin running line above it, until the new page arrives.
+
+What Emby 4.10 does, checked against the live server (`/Items` as the user, `IncludeItemTypes=Movie,Series`, `Recursive`):
+
+| UI | Query | Emby |
+|---|---|---|
+| 排序 添加时间 / 最近更新 / 名称 / 年份 / 评分 / 时长 / 最近播放 | `sort=added\|updated\|name\|year\|rating\|runtime\|played`, `order=asc\|desc` (default: name ascending, the rest descending) | `SortBy` DateCreated / DateLastContentAdded / SortName / ProductionYear,PremiereDate / CommunityRating / Runtime / DatePlayed, then SortName; `SortOrder` |
+| 类型 | `genre=` (repeated; any of them) | `Genres=a\|b` |
+| 年份 (decades and years) | `year=2019`, `year=1990s` (repeated) | `Years=1990,…,1999,2019` |
+| 标签 (only when the library has any) | `tag=` (repeated) | `Tags=a\|b` |
+| 评分 9 / 8 / 7 / 6 分以上 | `rating=8` | `MinCommunityRating` |
+| 观看 未看 / 已看 | `played=0\|1` | `Filters=IsUnplayed\|IsPlayed` (a series counts as watched when every episode is) |
+| 收藏 只看收藏 | `favorites=1` | `Filters=IsFavorite` |
+
+The options come from `GET /v1/emby/filters?parent=&noAdult=` → `{genres, years (newest first), tags}`: Emby's `/Genres`, `/Years` and `/Tags` with `ParentId`, as the user, cached 5 minutes per user and library set. Without 成人内容 an adult library offers nothing and 全部 is the union of the other libraries. Left out on purpose: `Random` (each page would be a new shuffle), `CriticRating` / `MinCriticRating` (no data; the filter is ignored), `OfficialRatings` (country-prefixed codes such as `SG-M18`, `TW-6+`), `Studios` (150+ per library), and `Is4K` / `IsHD` / `HasSubtitles` / `VideoTypes`: they work, but Emby has media info for only 13 of 76 movies (strm files are probed on first play), so they would hide most of the library.
+
 ## Pages (`web/src/views/*.vue`, hash router in `web/src/router.ts`)
 
 | Page | Hash | Calls |
@@ -136,7 +154,7 @@ How it plays, and why (measured against a 115 strm library):
 | 观看记录 | `#/watch` | `/v1/emby/played?kind=recent\|resume\|played` |
 | 人物 | `#/person/{id}` | `/v1/tmdb/person/{id}` |
 | 仪表盘 | `#/dashboard` | `/v1/emby/played?kind=resume`, `/v1/emby/latest`, `/v1/stats`, `/v1/overview` + `/v1/pipeline`, `/v1/embyadmin/sessions`, `/v1/health` (each card loads and fails on its own; tasks and sessions refresh every 30 s) |
-| 媒体库 | `#/library[/{viewId}]?sort&q&start`, `#/item/{id}` | `/v1/emby/views` (`adult` views hidden unless enabled), `/v1/emby/items` (paged 48), `/v1/emby/item/{id}`. The buttons 刷新元数据 / 识别 use `/v1/embyadmin/items/...`. 删除 calls `/v1/emby/item/{id}/delete` as a dry run, shows the plan, asks for confirmation, then deletes |
+| 媒体库 | `#/library[/{viewId}]?q&sort&order&genre&year&tag&rating&played&favorites&start`, `#/item/{id}` | `/v1/emby/views` (`adult` views hidden unless enabled), `/v1/emby/items` (paged 48; query as in the section above), `/v1/emby/filters?parent=` (what the 筛选 panel offers), `/v1/emby/item/{id}`. The buttons 刷新元数据 / 识别 use `/v1/embyadmin/items/...`. 删除 calls `/v1/emby/item/{id}/delete` as a dry run, shows the plan, asks for confirmation, then deletes |
 | 播放 | `#/play/{id}` | `/v1/embyadmin/play/{id}` and `/stream/{id}/link` start direct play straight away; `/play/{id}/sources` is asked once the link is in (Emby's probe goes through the same OpenList) and only switches route (or fills audio and subtitle lists) when the streams need it; otherwise `/emby/Videos/{id}/stream?static=true&MediaSourceId=` or `/emby/Videos/{id}/master.m3u8` (see Player above). Subtitles `/emby/Videos/{id}/{msid}/Subtitles/{i}/Stream.{vtt,ass}`, online subtitles `/v1/subs/search`, `/v1/subs/files`, `/v1/subs/file?path=<source>`, fonts `/emby/Videos/{id}/{msid}/Attachments/{i}/Stream`, progress `/v1/embyadmin/playing`, next episode through `/v1/emby/item/{seriesId}` |
 | 探索 | `#/explore?type&genre&network&sort` | `/v1/tmdb/discover` (infinite scroll) |
 | 推荐 | `#/discover`, `#/discover/{id}` | `/v1/discover`, `/v1/discover/{id}?page=`. Douban items without a TMDb id resolve through `/v1/media/resolve` |

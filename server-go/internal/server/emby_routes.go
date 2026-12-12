@@ -13,8 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/genguzzz/mediahub-oss/server-go/internal/auth"
-	"github.com/genguzzz/mediahub-oss/server-go/internal/cache"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/clients"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/emby"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/httpx"
@@ -33,14 +31,7 @@ func (s *S) registerEmby(mux *http.ServeMux) {
 	}))
 
 	mux.HandleFunc("GET /v1/emby/views", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
-		// Per user: a signed-in user sees only the libraries Emby gives them.
-		key := "emby:views"
-		if id := emby.IdentityFrom(r.Context()); id != nil && !id.Admin {
-			key += ":" + id.UserID
-		}
-		folders, err := cache.Remember(key, 5*time.Minute, func() ([]emby.VirtualFolder, error) {
-			return s.Emby.UserViews(r.Context())
-		})
+		folders, err := s.userViews(r.Context()) // per user: a signed-in user sees only the libraries Emby gives them
 		if err != nil {
 			return nil, err
 		}
@@ -54,6 +45,7 @@ func (s *S) registerEmby(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/emby/latest", j(s.embyLatest))
 	mux.HandleFunc("GET /v1/emby/played", j(s.embyPlayed))
 	mux.HandleFunc("GET /v1/emby/items", j(s.embyItems))
+	mux.HandleFunc("GET /v1/emby/filters", j(s.embyFilters))
 	mux.HandleFunc("GET /v1/emby/item/{id}", j(s.embyItem))
 
 	mux.HandleFunc("POST /v1/emby/item/{id}/refresh", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -271,57 +263,6 @@ func (s *S) embyPlayed(w http.ResponseWriter, r *http.Request) (any, error) {
 		rows = rows[:limit]
 	}
 	return map[string]any{"items": rows}, nil
-}
-
-func (s *S) embyItems(w http.ResponseWriter, r *http.Request) (any, error) {
-	q := httpx.Query(r)
-	parent, term := q.Get("parent"), q.Get("q")
-	if parent != "" && !idRx.MatchString(parent) || runeLen(term) > 100 {
-		return nil, httpx.BadRequest("")
-	}
-	start, err := q.Int("start", 0, 0, math.MaxInt32)
-	if err != nil {
-		return nil, err
-	}
-	limit, err := q.Int("limit", 40, 1, 100)
-	if err != nil {
-		return nil, err
-	}
-	sortKey, err := oneOf(q, "sort", "added", "added", "name", "year")
-	if err != nil {
-		return nil, err
-	}
-	noAdult := q.Get("noAdult") == "1" || !auth.AdultAllowed(r.Context(), s.St)
-	sortBy := map[string]string{"added": "DateCreated", "name": "SortName", "year": "ProductionYear,SortName"}[sortKey]
-	order := "Descending"
-	if sortKey == "name" {
-		order = "Ascending"
-	}
-	params := qv("Recursive", "true", "ParentId", parent, "SearchTerm", term, "IncludeItemTypes", "Movie,Series",
-		"StartIndex", fmt.Sprint(start), "Limit", fmt.Sprint(limit), "SortBy", sortBy, "SortOrder", order, "Fields", embyFields)
-	uid := s.Emby.UID(r.Context())
-	if uid != "" {
-		params.Set("UserId", uid)
-		params.Set("EnableUserData", "true")
-	}
-	if q.Bool("favorites") {
-		if uid == "" {
-			return nil, httpx.Errf(503, "服务端还没登录 Emby 用户")
-		}
-		params.Set("Filters", "IsFavorite")
-	}
-	res, err := s.Emby.UserItems(r.Context(), params)
-	if err != nil {
-		return nil, err
-	}
-	items := []embyBriefT{}
-	for _, i := range res.Items {
-		if noAdult && s.adultItem(r.Context(), i) {
-			continue
-		}
-		items = append(items, embyBrief(i))
-	}
-	return map[string]any{"total": res.TotalRecordCount, "items": items}, nil
 }
 
 var unscrapedEp = regexp.MustCompile(`^(第\s*\d+\s*集|Episode \d+|.* S\d+E\d+)$`)
