@@ -47,6 +47,7 @@ func (s *S) registerEmby(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/emby/items", j(s.embyItems))
 	mux.HandleFunc("GET /v1/emby/filters", j(s.embyFilters))
 	mux.HandleFunc("GET /v1/emby/item/{id}", j(s.embyItem))
+	mux.HandleFunc("GET /v1/emby/item/{id}/related", j(s.embyRelated))
 
 	mux.HandleFunc("POST /v1/emby/item/{id}/refresh", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		id, err := pathID(r)

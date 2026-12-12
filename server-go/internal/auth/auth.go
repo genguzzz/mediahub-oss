@@ -273,7 +273,7 @@ var userRoutes = []route{
 	{"GET", regexp.MustCompile(`^/v1/session$`)},
 	{"", regexp.MustCompile(`^/v1/auth/(me|logout|prefs)$`)},
 	{"GET", regexp.MustCompile(`^/v1/emby/(home|views|latest|played|items|filters)$`)},
-	{"GET", regexp.MustCompile(`^/v1/emby/item/\w+$`)},
+	{"GET", regexp.MustCompile(`^/v1/emby/item/\w+(/related)?$`)},
 	{"POST", regexp.MustCompile(`^/v1/emby/item/\w+/state$`)},
 	{"GET", regexp.MustCompile(`^/v1/embyadmin/play/\w+(/sources)?$`)},
 	{"GET", regexp.MustCompile(`^/v1/embyadmin/stream/\w+/link$`)},

@@ -10,16 +10,24 @@ import Empty from '../components/ui/Empty.vue'
 import Modal from '../components/ui/Modal.vue'
 import Loading from '../components/ui/Loading.vue'
 import Tabs from '../components/ui/Tabs.vue'
+import SlideRow from '../components/ui/SlideRow.vue'
+import EmbyCard from '../components/EmbyCard.vue'
+import MediaCard from '../components/MediaCard.vue'
+import PosterCard from '../components/PosterCard.vue'
 import RefreshDialog from '../components/RefreshDialog.vue'
 import IdentifyDialog from '../components/IdentifyDialog.vue'
 import DeleteDialog from '../components/DeleteDialog.vue'
-import { post, embyImg, errText, type EmbyDetail } from '../api'
+import { post, embyImg, errText, type EmbyDetail, type EmbyRelated, type MediaDetail, type MediaRelated } from '../api'
 import { useGet } from '../composables/load'
 import { mediaUrl } from '../native'
 import { date, vote } from '../fmt'
-import { toast, isAdmin } from '../store'
+import { toast, isAdmin, store } from '../store'
 
-/** Emby item page: backdrop hero, poster, overview, seasons and episodes, and the item tools. */
+/**
+ * Emby item page: backdrop hero, poster, overview, seasons and episodes, and the item tools; below them the people
+ * (TMDb's when the work has a TMDb id, so they link to 人物; else Emby's), the library's similar items, and TMDb's
+ * collection and recommendations.
+ */
 const props = defineProps<{ id: string }>()
 const router = useRouter()
 const d = useGet<EmbyDetail>(() => `/v1/emby/item/${encodeURIComponent(props.id)}`)
@@ -47,6 +55,33 @@ async function toggle(field: 'watched' | 'favorite') {
   finally { saving.value = false }
 }
 const kind = computed(() => (it.value?.type === 'Series' ? 'tv' : 'movie'))
+
+// Loaded once the item is in, each row on its own: a failure leaves the rest of the page as it is.
+const rel = useGet<EmbyRelated>(() => (it.value ? `/v1/emby/item/${encodeURIComponent(props.id)}/related${store.adult ? '' : '?noAdult=1'}` : ''))
+const tmdbPath = computed(() => {
+  const t = it.value?.providers?.Tmdb
+  return t && /^\d+$/.test(t) && (it.value?.type === 'Movie' || it.value?.type === 'Series') ? `/v1/media/${kind.value}/${t}` : ''
+})
+const tm = useGet<MediaDetail>(() => tmdbPath.value, { timeoutMs: 45000 })
+const tmRel = useGet<MediaRelated>(() => (tmdbPath.value ? `${tmdbPath.value}/related` : ''), { timeoutMs: 45000 })
+const tmdbWaiting = computed(() => !!tmdbPath.value && !tm.data.value && !tm.error.value)
+interface PersonRow { key: string; name: string; role: string; crew: boolean; photo: string; to: string }
+const people = computed<PersonRow[]>(() => {
+  if (tmdbWaiting.value) return [] // TMDb's people replace Emby's: wait for them rather than swap
+  const t = tm.data.value?.media.people
+  if (t?.length) return t.slice(0, 30).map(p => ({ key: `t${p.id}${p.role}`, name: p.name, role: p.role || '', crew: ['导演', '主创', '编剧'].includes(p.role || ''), photo: p.photo || '', to: `/person/${p.id}` }))
+  return (rel.data.value?.people || []).map(p => ({ key: `e${p.id}${p.role}`, name: p.name, role: p.role, crew: p.kind === 'crew', photo: embyImg(p.photo, 200), to: p.tmdb ? `/person/${p.tmdb}` : '' }))
+})
+/** 导演 甲、乙 · 编剧 丙 · 出品 丁: who made it, in one line under the tags. */
+const credits = computed(() => {
+  const by = new Map<string, string[]>()
+  const src = rel.data.value?.people?.length ? rel.data.value.people.filter(p => p.kind === 'crew') : people.value.filter(p => p.crew)
+  for (const p of src) { const l = by.get(p.role) || []; if (l.length < 3 && !l.includes(p.name)) l.push(p.name); by.set(p.role, l) }
+  const parts = [...by].map(([r, n]) => `${r} ${n.join('、')}`)
+  const st = rel.data.value?.studios || []
+  if (st.length) parts.push(`出品 ${st.slice(0, 3).join('、')}`)
+  return parts.join(' · ')
+})
 const typeName = computed(() => ({ Series: '剧集', Movie: '电影' } as Record<string, string>)[it.value?.type || ''] || it.value?.type)
 
 const refreshing = ref<{ id: string; name: string } | null>(null)
@@ -124,6 +159,7 @@ const copy = (s: string) => navigator.clipboard?.writeText(s).then(() => toast('
                 </DropdownMenuRoot>
                 </template>
               </div>
+              <p v-if="credits" class="credits">{{ credits }}</p>
               <p v-if="it.overview" class="ov">{{ it.overview }}</p>
               <details><summary>文件信息</summary><dl class="kv">
                 <template v-if="it.path"><dt>路径</dt><dd class="mono">{{ it.path }}</dd></template>
@@ -166,6 +202,38 @@ const copy = (s: string) => navigator.clipboard?.writeText(s).then(() => toast('
         </div>
         <Empty v-if="!eps.length" text="这一季没有分集" compact />
       </div>
+
+      <div class="page more">
+        <SlideRow v-if="people.length" title="演职员" :item-width="104">
+          <component :is="p.to ? 'RouterLink' : 'div'" v-for="p in people" :key="p.key" class="person" :to="p.to || undefined">
+            <Img :src="p.photo" ratio="1" class="av" :icon="false" :alt="p.name.slice(0, 1)" />
+            <div class="small ellipsis">{{ p.name }}</div>
+            <div class="xs muted ellipsis">{{ p.role }}</div>
+          </component>
+        </SlideRow>
+        <SlideRow v-else-if="(!rel.data.value && !rel.error.value) || tmdbWaiting" :item-width="104" skeleton>
+          <div v-for="i in 8" :key="i" class="person"><div class="av skel" style="aspect-ratio: 1"></div><div class="skel skel-t small" style="width: 70%; margin: 0 auto">&nbsp;</div></div>
+        </SlideRow>
+
+        <ErrorBox v-if="rel.error.value" :text="rel.error.value" @retry="rel.reload" />
+        <SlideRow v-else-if="rel.data.value?.similar.length" title="媒体库里的相似作品" :item-width="150">
+          <EmbyCard v-for="x in rel.data.value.similar" :key="x.id" :it="x" :sub="x.year ? String(x.year) : ''" />
+        </SlideRow>
+        <p v-else-if="rel.data.value?.similarError" class="muted small">{{ rel.data.value.similarError }}</p>
+
+        <template v-if="tmdbPath">
+          <ErrorBox v-if="tmRel.error.value" :text="tmRel.error.value" @retry="tmRel.reload" />
+          <template v-else-if="tmRel.data.value">
+            <SlideRow v-if="tmRel.data.value.collection?.parts?.length" :title="`合集：${tmRel.data.value.collection.name}`" :item-width="150">
+              <MediaCard v-for="x in tmRel.data.value.collection.parts" :key="`c${x.tmdbid}`" :m="x" />
+            </SlideRow>
+            <SlideRow v-if="tmRel.data.value.recommendations?.length" title="相关推荐" :item-width="150">
+              <MediaCard v-for="x in tmRel.data.value.recommendations" :key="`r${x.type}${x.tmdbid}`" :m="x" />
+            </SlideRow>
+          </template>
+          <SlideRow v-else :item-width="150" skeleton><PosterCard v-for="i in 8" :key="i" skeleton /></SlideRow>
+        </template>
+      </div>
     </template>
 
     <RefreshDialog :item="refreshing" @close="refreshing = null" @done="d.reload" />
@@ -186,6 +254,10 @@ const copy = (s: string) => navigator.clipboard?.writeText(s).then(() => toast('
 </template>
 
 <style scoped>
+.credits { color: var(--text-2); font-size: 14px; margin: 0 0 6px; }
+.more { display: flex; flex-direction: column; gap: 6px; }
+.person { color: inherit; text-align: center; }
+.av { width: 84px; border-radius: 50%; margin: 0 auto 6px; }
 summary{cursor:pointer;color:var(--text-3)}.btn[aria-pressed=true]{color:var(--accent-ink)}
 .hero { position: relative; overflow: hidden; border-bottom: 1px solid var(--line); }
 .bd { position: absolute; inset: 0; animation: reveal var(--dur-slow) var(--ease-out) both; background-size: cover; background-position: center 25%; opacity: .95; }

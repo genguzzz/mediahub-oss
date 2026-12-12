@@ -1,0 +1,6 @@
+import{m as c,d as n,ay as r,f as o,w as u,e as m,az as y,o as t,ac as h,y as i,a as x,t as d,c as f}from"./index-CH-8Xt3o.js";import{b}from"./Segmented-BfVvpbk2.js";/**
+ * @license lucide-vue-next v0.577.0 - ISC
+ *
+ * This source code is licensed under the ISC license.
+ * See the LICENSE file in the root directory of this source tree.
+ */const w=c("layout-grid",[["rect",{width:"7",height:"7",x:"3",y:"3",rx:"1",key:"1g98yp"}],["rect",{width:"7",height:"7",x:"14",y:"3",rx:"1",key:"6d4xhi"}],["rect",{width:"7",height:"7",x:"14",y:"14",rx:"1",key:"nxv5o0"}],["rect",{width:"7",height:"7",x:"3",y:"14",rx:"1",key:"1bb6yr"}]]),g={key:1,class:"fc-n"},B=n({__name:"FilterChip",props:y({label:{},icon:{type:[Object,Function]},count:{},title:{},disabled:{type:Boolean}},{modelValue:{type:Boolean,required:!0},modelModifiers:{}}),emits:["update:modelValue"],setup(e){const a=r(e,"modelValue");return(k,l)=>(t(),o(m(b),{modelValue:a.value,"onUpdate:modelValue":l[0]||(l[0]=s=>a.value=s),class:"fchip",title:e.title,disabled:e.disabled},{default:u(()=>[e.icon?(t(),o(h(e.icon),{key:0,size:13,class:"fc-ic"})):i("",!0),x("span",null,d(e.label),1),e.count!==void 0?(t(),f("span",g,d(e.count),1)):i("",!0)]),_:1},8,["modelValue","title","disabled"]))}});export{w as L,B as _};

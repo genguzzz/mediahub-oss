@@ -228,6 +228,14 @@ export interface EmbyDetail {
   seasons: { season: number; episodes: EmbyBrief[] }[]
 }
 
+/** /v1/emby/item/{id}/related: Emby's people (crew first) and the library's similar items. */
+export interface EmbyRelated {
+  people: { id: string; name: string; role: string; kind: 'cast' | 'crew'; photo: ImgRef | null; tmdb?: string }[]
+  studios: string[]
+  similar: EmbyBrief[]
+  similarError?: string
+}
+
 export interface Session {
   user: string; client: string; device: string; paused: boolean; position: number; method?: string
   item: { name: string; type: string; series?: string; season?: number; episode?: number; runtime?: number; image?: ImgRef | null }
