@@ -27,9 +27,7 @@ type registry struct {
 // Register adds this package's routes.
 func Register(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 	dataDir, cacheDir = cfg.DataDir, cfg.CacheDir
-	if cfg.FlareSolverrURL != "" {
-		flareURL = cfg.FlareSolverrURL
-	}
+	flareURL = cfg.FlareSolverrURL
 	egress.Configure(cfg.SourceProxy, cfg.IndexProxy, cfg.DataDir)
 
 	embyAv := &embyAV{em: em, libName: "AV"}

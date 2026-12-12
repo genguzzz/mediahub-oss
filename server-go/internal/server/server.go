@@ -1,6 +1,6 @@
 // Package server wires every route. The /v1 routes keep the paths and answer shapes of the Node server
 // (server/src/server.ts), so the iPhone app connects unchanged; what the Node server asked MoviePilot and the
-// Prowlarr115 plugin for is answered here directly.
+// Prowlarr115 plugin for is answered here directly (server-go/docs/moviepilot-removal.md lists what replaced what).
 package server
 
 import (
@@ -59,7 +59,10 @@ func Register(ctx context.Context, mux *http.ServeMux, cfg *config.Config, st *s
 	indexer.SetProxy(cfg.IndexProxy)
 	s.Search = search.New(search.Deps{Prowlarr: s.Prow, TMDb: s.TMDb, Policy: s.Policy, Have: s.have})
 	s.Pipe = pipeline.New(pipeline.Deps{Cfg: cfg, St: st, Emby: em, OL: s.OL, C115: s.C115, QB: s.QB, Policy: s.Policy})
-	s.Subs = subscribe.New(subscribe.Deps{St: st, TMDb: s.TMDb, Search: s.Search, Pipe: s.Pipe, Have: s.have, Every: cfg.SubscribeEvery})
+	s.Subs = subscribe.New(subscribe.Deps{St: st, TMDb: s.TMDb, Search: s.Search, Pipe: s.Pipe, Have: s.have, Every: cfg.SubscribeEvery,
+		Feed:     func(ctx context.Context) ([]indexer.Row, []string) { return indexer.Latest(ctx, s.Prow, true) },
+		RSSEvery: cfg.RSSEvery, Resolve: s.resolveTMDb,
+		Auto: subscribe.AutoConfig{Source: cfg.AutoSubscribe, MaxTotal: cfg.SubMaxTotal, Block: cfg.SubBlock}})
 
 	catalog.Register(mux, cfg, em)
 	updates.Register(mux, cfg, em)
@@ -79,6 +82,8 @@ func Register(ctx context.Context, mux *http.ServeMux, cfg *config.Config, st *s
 
 	go s.Pipe.Loop(ctx)
 	go s.Subs.Loop(ctx)
+	go s.Subs.RSSLoop(ctx)
+	go s.Subs.AutoLoop(ctx)
 	go em.Listen(ctx, func(ids []string) { s.Pipe.OnEmbyItems(context.Background(), ids) })
 	go s.healthLoop(ctx)
 	return s
