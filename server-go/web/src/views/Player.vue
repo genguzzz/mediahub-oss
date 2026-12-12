@@ -10,7 +10,7 @@ import type JASSUBType from 'jassub'
 import { api, post, getToken, errText } from '../api'
 import { apiUrl, mediaUrl } from '../native'
 import { size } from '../fmt'
-import { coalesceSeeks, realTime } from '../player/seek'
+import { coalesceSeeks, realTime, rawSeek } from '../player/seek'
 import { route as pickRoute, hlsPath, streams, defaultAudio, streamLabel, TEXT_SUBS, type Route, type Source, type Stream } from '../player/plan'
 import { assSupported, pickCjkFont, renderAss } from '../player/ass'
 
@@ -36,7 +36,10 @@ const video = ref<HTMLVideoElement>()
 const info = ref<any>(null)
 const err = ref('')
 const fatal = ref('')
-const resumeAsk = ref(0)
+// Resume like Netflix: play from the saved position at once and offer 从头播放 in a quiet line above the
+// progress bar, which goes away after 8 s or once the user seeks.
+const resumed = ref(0)
+let resumedTimer = 0
 const nextId = ref('')
 const srcIdx = ref(0)
 const audioIdx = ref<number | null>(null)
@@ -78,6 +81,9 @@ let ass: JASSUBType | null = null
 let cjk: { name: string; data: Uint8Array } | null | undefined
 let undoSeek: (() => void) | null = null
 let hlsSession = ''
+let cdnLink = '' // resolved 115 link of the current direct play
+let reopenTimer = 0
+let reopens = 0
 let started = false
 let alive = true
 let reportTimer = 0
@@ -95,7 +101,7 @@ const subtitles = computed(() => streams(src.value, 'Subtitle'))
 const curAudio = computed(() => audioIdx.value ?? defaultAudio(src.value)?.Index ?? null)
 const title = computed(() => it.value.type === 'Episode' ? it.value.series || '' : it.value.name || '')
 const subtitle = computed(() => it.value.type === 'Episode' ? `第 ${it.value.season ?? '?'} 季 第 ${it.value.episode ?? '?'} 集  ${it.value.name || ''}` : it.value.year ? String(it.value.year) : '')
-const shown = computed(() => !idle.value || !playing.value || !!panel.value || scrub.value != null || !!resumeAsk.value)
+const shown = computed(() => !idle.value || !playing.value || !!panel.value || scrub.value != null || !!resumed.value)
 const shownTime = computed(() => scrub.value ?? target.value ?? cur.value)
 const describe = computed(() => {
   const v = streams(src.value, 'Video')[0]
@@ -145,12 +151,42 @@ function stopHls() {
     hlsSession = ''
   }
 }
+/**
+ * A 115 link serves at most two connections at a time; a third gets 403 and the element stalls. Seeking
+ * outside the buffer makes Chrome open another Range request while older ones stay open, so a far seek
+ * reopens the source at the target instead: changing src closes every old connection, and the element
+ * reads from one position again, like the iOS engine's single reader. Seeks inside the buffer stay seeks.
+ */
+function reopen(t: number) {
+  const el = video.value
+  if (!el || plan.value.kind !== 'direct' || !cdnLink) return false
+  const resume = !el.paused
+  const link = cdnLink
+  // Tear down first so the old connections close before the new ones open.
+  el.removeAttribute('src')
+  el.load()
+  waiting.value = true
+  clearTimeout(reopenTimer)
+  reopenTimer = window.setTimeout(() => {
+    if (!alive || cdnLink !== link) return
+    // A new URL each time: Chrome's media cache is keyed by URL and would otherwise reuse the old loader
+    // state (stuck behind the refused connection) without touching the network. 115 ignores the extra param.
+    el.src = `${link}${link.includes('?') ? '&' : '?'}_r=${++reopens}`
+    el.addEventListener('loadedmetadata', () => {
+      rawSeek(el, t)
+      el.playbackRate = rate.value
+      if (resume) el.play().catch(e => console.info('play after reopen:', e.name))
+    }, { once: true })
+  }, 150)
+  return true
+}
 function teardown() {
   const v = video.value
   if (started) report('stop')
   started = false
   clearInterval(reportTimer)
   stopHls()
+  cdnLink = ''
   if (v) { v.removeAttribute('src'); v.load() }
 }
 
@@ -166,8 +202,14 @@ async function load(at: number) {
   const r = forceTranscode.value ? { kind: 'hls' as const, videoCopy: false, audioIndex: curAudio.value ?? undefined, burnSub: burn, why: '手动选择转码' } : pickRoute(s, audioIdx.value ?? undefined, burn)
   plan.value = r
   if (r.kind === 'direct') {
-    v.src = mediaUrl(`/emby/Videos/${it.value.id}/stream?static=true&MediaSourceId=${encodeURIComponent(s.Id)}`)
-    if (at > 0) v.addEventListener('loadedmetadata', () => { v.currentTime = at }, { once: true })
+    // Resolve the 115 link once and play from the CDN itself; far seeks reopen this link (reopen below)
+    // instead of going back through the gateway.
+    const link = await api<{ url: string }>(`/v1/embyadmin/stream/${encodeURIComponent(it.value.id)}/link?source=${encodeURIComponent(s.Id)}`, { timeoutMs: 30000 })
+      .catch(e => { fatal.value = `未能获取播放地址：${errText(e)}`; return null })
+    if (!alive || !link) return
+    cdnLink = link.url
+    v.src = link.url || mediaUrl(`/emby/Videos/${it.value.id}/stream?static=true&MediaSourceId=${encodeURIComponent(s.Id)}`)
+    if (at > 0) v.addEventListener('loadedmetadata', () => rawSeek(v, at), { once: true })
   } else {
     hlsSession = `web${Date.now()}`
     const path = mediaUrl(hlsPath(it.value.id, s, r, hlsSession, DEVICE_ID))
@@ -186,7 +228,7 @@ async function load(at: number) {
       hls.attachMedia(v)
     } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
       v.src = path
-      if (at > 0) v.addEventListener('loadedmetadata', () => { v.currentTime = at }, { once: true })
+      if (at > 0) v.addEventListener('loadedmetadata', () => rawSeek(v, at), { once: true })
     } else { fatal.value = '这个浏览器不支持转码播放（HLS）'; return }
   }
   v.playbackRate = rate.value
@@ -194,10 +236,11 @@ async function load(at: number) {
 }
 const reload = () => load(video.value?.currentTime || 0)
 
-function begin(at: number) {
-  resumeAsk.value = 0
-  load(at)
+function fromStart() {
+  resumed.value = 0
+  seekTo(0)
 }
+function dismissResumed() { resumed.value = 0; clearTimeout(resumedTimer) }
 
 // ---------- subtitles ----------
 function clearSubs() {
@@ -264,12 +307,13 @@ function pickDefaultSub() {
 // ---------- controls ----------
 const v = () => video.value!
 function togglePlay() {
-  if (!video.value || resumeAsk.value) return
+  if (!video.value) return
   if (v().paused) { v().play().catch(e => console.info('play:', e.name)); showFlash('', 'play') }
   else { v().pause(); showFlash('', 'pause') }
 }
 function seekTo(t: number) {
   if (!dur.value) return
+  if (resumed.value && t !== 0) dismissResumed()
   t = Math.min(Math.max(0, t), dur.value - 1)
   target.value = t
   cur.value = t
@@ -363,7 +407,20 @@ function onKey(e: KeyboardEvent) {
 }
 
 // ---------- element events ----------
+// Stall watchdog: 115 refuses a link that gets too many connections (403), and the element then waits
+// forever without an error. After 12 s with no data while it should be playing, say so and offer a new link.
+let lastData = Date.now()
+const markData = () => { lastData = Date.now() }
+const stallTimer = window.setInterval(() => {
+  const el = video.value
+  if (!el || fatal.value || plan.value.kind !== 'direct' || !el.getAttribute('src')) return
+  if (waiting.value && !el.paused && Date.now() - lastData > 12000) {
+    console.warn('direct play stalled', { t: realTime(el), ready: el.readyState, net: el.networkState })
+    fatal.value = '115 没有返回数据（链接可能被限流或已失效）。重新连接会获取一个新的链接。'
+  }
+}, 2000)
 function onTime() {
+  markData()
   const el = v()
   if (target.value != null) {
     // landed when the element plays near the target (not merely reporting the pending value)
@@ -412,7 +469,7 @@ onMounted(async () => {
   window.addEventListener('pagehide', onHide)
   const el = video.value!
   el.volume = Math.min(1, Math.max(0, volume.value))
-  undoSeek = coalesceSeeks(el)
+  undoSeek = coalesceSeeks(el, 250, reopen)
   poke()
   try { info.value = await api(`/v1/embyadmin/play/${encodeURIComponent(props.id)}`, { timeoutMs: 45000 }) } catch (e) { err.value = errText(e); return }
   if (!alive) return
@@ -420,7 +477,11 @@ onMounted(async () => {
   await nextTick()
   pickDefaultSub()
   const resume = (info.value.position || 0) / 1e7
-  if (resume > 30) { resumeAsk.value = resume; waiting.value = false } else begin(0)
+  if (resume > 30) {
+    resumed.value = resume
+    resumedTimer = window.setTimeout(dismissResumed, 8000)
+  }
+  load(resume > 30 ? resume : 0)
   if (it.value.type === 'Episode' && it.value.seriesId) {
     api(`/v1/emby/item/${it.value.seriesId}`).then(r => {
       const eps = (r.seasons || []).flatMap((s: any) => s.episodes)
@@ -434,7 +495,8 @@ onBeforeUnmount(() => {
   clearSubs()
   teardown()
   undoSeek?.()
-  for (const t of [idleTimer, flashTimer, clickTimer, holdTimer, seekAccTimer]) clearTimeout(t)
+  for (const t of [idleTimer, flashTimer, clickTimer, holdTimer, seekAccTimer, resumedTimer, reopenTimer]) clearTimeout(t)
+  clearInterval(stallTimer)
   clearInterval(upNextTimer)
   document.removeEventListener('keydown', onKey)
   document.removeEventListener('fullscreenchange', onFull)
@@ -447,8 +509,8 @@ const back = () => (history.length > 1 ? router.back() : router.push('/library')
   <div ref="root" class="player" :class="{ idle: !shown }" @mousemove="poke">
     <video
       ref="video" playsinline preload="auto" :style="{ objectFit: fit }"
-      @timeupdate="onTime" @durationchange="dur = video!.duration" @playing="onPlaying" @pause="onPause" @ended="onEnded"
-      @waiting="waiting = true" @canplay="waiting = false" @seeking="waiting = true" @seeked="waiting = false"
+      @timeupdate="onTime" @durationchange="video!.duration > 0 && (dur = video!.duration)" @playing="onPlaying" @pause="onPause" @ended="onEnded"
+      @waiting="waiting = true; markData()" @progress="markData" @canplay="waiting = false" @seeking="waiting = true" @seeked="waiting = false"
       @volumechange="onVolume" @error="onError"
     >
       <track v-if="vttUrl" :key="vttUrl" kind="subtitles" :src="vttUrl" default @load="onTrackLoad" @error="onTrackError" />
@@ -459,7 +521,7 @@ const back = () => (history.length > 1 ? router.back() : router.push('/library')
     <div class="cues" :class="{ lift: shown }" :style="{ '--sub-scale': subSize }" aria-live="off">
       <div v-for="(c, i) in cueHtml" :key="i" class="cue" v-html="c" />
     </div>
-    <div v-if="waiting && !fatal && !resumeAsk && !err" class="spin"><LoaderCircle :size="54" :stroke-width="1.5" /></div>
+    <div v-if="waiting && !fatal && !err" class="spin"><LoaderCircle :size="54" :stroke-width="1.5" /></div>
     <Transition name="pop">
       <div v-if="flash" :key="flash.key" class="flash">
         <Play v-if="flash.icon === 'play'" :size="40" fill="currentColor" />
@@ -481,6 +543,9 @@ const back = () => (history.length > 1 ? router.back() : router.push('/library')
 
     <!-- bottom -->
     <footer v-if="info && !err" class="bot" @click.stop>
+      <Transition name="pop">
+        <div v-if="resumed" class="resume">从 <b class="tnum">{{ fmt(resumed) }}</b> 继续播放<span class="sep">·</span><button @click="fromStart">从头播放</button></div>
+      </Transition>
       <div class="seek">
         <div ref="bar" class="bar" @pointerdown="barDown" @pointermove="barMove" @pointerup="barUp" @pointerleave="hoverX = null">
           <div class="rail">
@@ -562,14 +627,9 @@ const back = () => (history.length > 1 ? router.back() : router.push('/library')
     <!-- cards -->
     <Transition name="pop">
       <div v-if="err" class="card"><div>{{ err }}</div><div class="row"><button class="btn primary" @click="router.go(0)">重试</button><button class="btn" @click="back">返回</button></div></div>
-      <div v-else-if="resumeAsk" class="card">
-        <div class="ct">{{ title }}</div>
-        <div class="dim">上次看到 <b class="tnum">{{ fmt(resumeAsk) }}</b></div>
-        <div class="row"><button class="btn primary" @click="begin(resumeAsk)"><Play :size="16" fill="currentColor" />继续播放</button><button class="btn" @click="begin(0)">从头播放</button></div>
-      </div>
       <div v-else-if="fatal" class="card">
         <div>{{ fatal }}</div>
-        <div class="row"><button class="btn primary" @click="reload">重试</button><button v-if="!forceTranscode" class="btn" @click="setTranscode(true)">改用 Emby 转码</button></div>
+        <div class="row"><button class="btn primary" @click="reload">重新连接</button><button v-if="!forceTranscode" class="btn" @click="setTranscode(true)">改用 Emby 转码</button></div>
       </div>
       <div v-else-if="upNext" class="card next">
         <div class="dim">即将播放下一集</div>
@@ -602,6 +662,13 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
 .ib:hover, .ib.on { transform: scale(1.12); }
 .ib:active { transform: scale(0.96); }
 .ten b { position: absolute; font-size: 9px; font-weight: 800; top: 50%; left: 50%; transform: translate(-50%, -42%); }
+
+/* resume line: quiet text above the progress bar */
+.resume { display: flex; align-items: center; gap: 8px; margin: 0 0 10px 2px; font-size: var(--fs-sm); color: var(--media-ink-2); }
+.resume b { color: var(--media-ink); font-weight: 600; }
+.resume .sep { color: var(--media-ink-3); }
+.resume button { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; }
+.resume button:hover { text-decoration: underline; }
 
 /* progress */
 .seek { display: flex; align-items: center; gap: 16px; margin-bottom: 6px; }

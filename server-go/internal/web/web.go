@@ -56,6 +56,9 @@ func Register(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 		} else {
 			h.Set("cache-control", "no-cache")
 		}
+		if r.URL.Path == "/web/sw.js" {
+			h.Set("service-worker-allowed", "/") // the 115 CDN guard controls the whole app (web/public/web/sw.js)
+		}
 		h.Set("x-content-type-options", "nosniff")
 		static.ServeHTTP(w, r)
 	})

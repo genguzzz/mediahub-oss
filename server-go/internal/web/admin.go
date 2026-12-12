@@ -7,11 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -509,6 +511,70 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 		return map[string]any{"item": map[string]any{"id": it.ID, "name": it.Name, "type": it.Type, "series": it.SeriesName, "seriesId": it.SeriesID,
 			"season": it.ParentIndexNumber, "episode": it.IndexNumber, "runtime": it.RunTimeTicks, "year": it.ProductionYear},
 			"position": int64(pos), "sources": sources, "playSession": pi.PlaySessionID, "report": uid != ""}, nil
+	})
+
+	// The CDN link for direct play, resolved here so the browser points <video> at the CDN itself: then every
+	// Range request goes through the page's 115 guard (web/public/web/sw.js), the first one included. The
+	// gateway answers 307 with a link bound to the requesting User-Agent, so the browser's is forwarded.
+	// url "" = no redirect (Emby serves the file itself): the client plays through /emby instead.
+	noFollow := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	h("GET /v1/embyadmin/stream/{id}/link", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		id, err := pathID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		source := r.URL.Query().Get("source")
+		if source != "" && !idRx.MatchString(source) {
+			return nil, httpx.Errf(400, "source 不合法")
+		}
+		if cfg.EmbyPlayURL == "" {
+			return nil, httpx.Errf(503, "没有配置 Emby 播放地址（EMBY_PLAY_URL）")
+		}
+		q := url.Values{"static": {"true"}}
+		if source != "" {
+			q.Set("MediaSourceId", source)
+		}
+		req, _ := http.NewRequestWithContext(r.Context(), "GET", cfg.EmbyPlayURL+"/emby/Videos/"+id+"/stream?"+q.Encode(), nil)
+		req.Header.Set("X-Emby-Token", cfg.EmbyAPIKey)
+		req.Header.Set("User-Agent", r.UserAgent())
+		req.Header.Set("Range", "bytes=0-0")
+		t0 := time.Now()
+		res, err := noFollow.Do(req)
+		if err != nil {
+			return nil, upstream("读取播放地址", err)
+		}
+		res.Body.Close()
+		ms := time.Since(t0).Milliseconds()
+		if ms > 3000 {
+			slog.Info("slow stream link", "mod", "web", "item", id, "ms", ms)
+		}
+		loc := res.Header.Get("Location")
+		// A strm holding an OpenList address is redirected as written (the docker-internal OPENLIST_PUBLIC
+		// base), which the browser can't reach: ask OpenList ourselves for the 115 link it would redirect to.
+		if res.StatusCode >= 300 && res.StatusCode < 400 && cfg.OpenListPublic != cfg.OpenListURL && strings.HasPrefix(loc, cfg.OpenListPublic+"/") {
+			req, _ := http.NewRequestWithContext(r.Context(), "GET", cfg.OpenListURL+strings.TrimPrefix(loc, cfg.OpenListPublic), nil)
+			req.Header.Set("User-Agent", r.UserAgent())
+			if res, err = noFollow.Do(req); err != nil {
+				return nil, upstream("从 OpenList 读取播放地址", err)
+			}
+			res.Body.Close()
+			if res.StatusCode >= 400 {
+				slog.Warn("openlist link failed", "mod", "web", "item", id, "status", res.StatusCode)
+				return nil, httpx.Errf(502, "OpenList 读取不到这个文件（%d）：115 里的文件可能已被移动或删除，可以在媒体库里重新入库", res.StatusCode)
+			}
+			loc = res.Header.Get("Location")
+		}
+		if res.StatusCode < 300 || res.StatusCode >= 400 || loc == "" {
+			if res.StatusCode >= 400 {
+				return nil, httpx.Errf(502, "Emby 播放地址返回 %d", res.StatusCode)
+			}
+			return map[string]any{"url": ""}, nil
+		}
+		u, err := url.Parse(loc)
+		if err != nil || u.Scheme != "https" && u.Scheme != "http" || cfg.EmbyAPIKey != "" && strings.Contains(loc, cfg.EmbyAPIKey) || strings.HasPrefix(loc, cfg.EmbyPlayURL) {
+			return map[string]any{"url": ""}, nil // relative, back to the gateway, or carrying the key: stay on /emby
+		}
+		return map[string]any{"url": loc, "ms": ms}, nil
 	})
 
 	// Progress reports as the app's user (UserData resume position). Skipped when the server is not signed in.

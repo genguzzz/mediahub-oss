@@ -30,9 +30,11 @@ export const defaultAudio = (s: Source) => {
 
 export function videoOk(s: Source) {
   const v = streams(s, 'Video')[0]
+  // Not probed yet (a .strm Emby hasn't read, container "strm", no streams): try the file itself; if the
+  // browser can't play it the error card offers Emby transcoding.
+  if (!v) return true
   const box = CONTAINER[lc(s.Container).split(',')[0]]
   if (!box || !can(box)) return false
-  if (!v) return true
   const codec = VIDEO[lc(v.Codec)]
   return !!codec && can(`${box === 'video/x-matroska' ? 'video/mp4' : box}; codecs="${codec}"`)
 }
