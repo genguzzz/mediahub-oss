@@ -14,6 +14,10 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Bearer token kept in this device: APP_TOKEN, or a session token in the iOS app. A browser signed in with an
+ * Emby account keeps none: its session is an HttpOnly cookie the page cannot read.
+ */
 export const getToken = () => localStorage.getItem('mh_token') || ''
 
 export function setToken(t: string) {
@@ -41,16 +45,15 @@ export async function api<T = any>(path: string, opts: ApiOpts = {}): Promise<T>
       : !services.openlist && path === '/v1/openlist' ? 'OpenList' : ''
     if (missing) throw new ApiError(`${NOT_CONFIGURED} ${missing}`, 503)
   }
-  if (!token) throw new ApiError('还没有设置访问令牌', 0)
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 30000)
   opts.signal?.addEventListener('abort', () => ctrl.abort(), { once: true })
   const hasBody = opts.body !== undefined
   try {
     const res = await fetch(apiUrl(path, opts.origin), {
-      credentials: 'omit',
+      credentials: 'same-origin',
       method: opts.method ?? (hasBody ? 'POST' : 'GET'),
-      headers: { authorization: `Bearer ${token}`, 'x-request-id': rid(), ...(hasBody ? { 'content-type': 'application/json' } : {}) },
+      headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), 'x-request-id': rid(), ...(hasBody ? { 'content-type': 'application/json' } : {}) },
       body: hasBody ? JSON.stringify(opts.body) : undefined,
       signal: ctrl.signal,
     })
@@ -60,7 +63,7 @@ export async function api<T = any>(path: string, opts: ApiOpts = {}): Promise<T>
     if (!res.ok) {
       if (res.status === 401) {
         if (!opts.quiet401 && token === getToken()) onUnauthorized()
-        throw new ApiError('访问令牌不正确', 401)
+        throw new ApiError(token ? '访问令牌不正确' : '登录已失效，请重新登录', 401)
       }
       const msg = data && typeof data === 'object' && data.error ? String(data.error) : `服务器返回 ${res.status}`
       throw new ApiError(msg, res.status, data && typeof data === 'object' ? data.code : undefined)
@@ -78,9 +81,10 @@ export async function api<T = any>(path: string, opts: ApiOpts = {}): Promise<T>
 export const post = <T = any>(path: string, body: unknown = {}, opts: ApiOpts = {}) => api<T>(path, { ...opts, body })
 export const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-/** Server-sent events over fetch (Bearer header). onEvent gets each parsed `data:` JSON; resolves when the stream ends. */
+/** Server-sent events over fetch (Bearer header or the session cookie). onEvent gets each parsed `data:` JSON; resolves when the stream ends. */
 export async function sse(path: string, onEvent: (ev: any) => void, signal: AbortSignal) {
-  const res = await fetch(apiUrl(path), { headers: { authorization: `Bearer ${getToken()}`, accept: 'text/event-stream' }, signal })
+  const token = getToken()
+  const res = await fetch(apiUrl(path), { credentials: 'same-origin', headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), accept: 'text/event-stream' }, signal })
   if (!res.ok) {
     const body = await res.json().catch(() => ({}))
     if (res.status === 401) onUnauthorized()
@@ -113,6 +117,15 @@ export function embyImg(ref: ImgRef | null | undefined, w = 300, type = 'Primary
 }
 
 // ---------- types (field names as the server returns them) ----------
+
+/** Who is signed in: an Emby account (kind emby) or the APP_TOKEN (kind app, always admin). */
+export interface Me { id: string; name: string; admin: boolean; kind: 'emby' | 'app'; adult?: boolean }
+export interface EmbyUser { id: string; name: string; admin: boolean; disabled: boolean; lastActivity: string; lastLogin: string; allFolders: boolean; folders: number }
+export interface InviteUse { userId: string; name: string; at: number }
+export interface Invite {
+  id: string; code: string; note: string; maxUses: number; uses: InviteUse[]; expires: number; revoked: boolean; created: number; createdBy: string
+  state: 'active' | 'used' | 'expired' | 'revoked'
+}
 
 export type Kind = 'movie' | 'tv'
 export interface ImgRef { id: string; tag?: string }

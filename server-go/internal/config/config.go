@@ -64,6 +64,12 @@ type Config struct {
 	AutoSubscribe  string   // "bangumi" = subscribe this season's new anime once a day; "" = off
 	SubMaxTotal    int      // the helper skips runs longer than this many episodes
 	SubBlock       []string // the helper skips titles containing any of these
+
+	// Accounts (internal/auth): web sign-in with Emby users.
+	UserTemplate   string // EMBY_USER_TEMPLATE: Emby user (name or id) whose policy new accounts copy
+	SessionDays    int    // SESSION_DAYS: a session ends after this many days without use
+	CookieInsecure bool   // COOKIE_INSECURE=1: session cookie without Secure (plain-HTTP LAN only)
+	TrustProxy     bool   // TRUST_PROXY=1: client IP for rate limits from X-Forwarded-For / X-Real-IP
 }
 
 func env(k, def string) string {
@@ -121,6 +127,10 @@ func Load() (*Config, error) {
 			c.SubBlock = append(c.SubBlock, s)
 		}
 	}
+	c.UserTemplate = os.Getenv("EMBY_USER_TEMPLATE")
+	c.SessionDays, _ = strconv.Atoi(env("SESSION_DAYS", "30"))
+	c.CookieInsecure = os.Getenv("COOKIE_INSECURE") == "1"
+	c.TrustProxy = os.Getenv("TRUST_PROXY") == "1"
 	for _, s := range strings.Split(os.Getenv("EXCLUDE_INDEXERS"), ",") {
 		if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
 			c.ExcludeIndexers = append(c.ExcludeIndexers, n)

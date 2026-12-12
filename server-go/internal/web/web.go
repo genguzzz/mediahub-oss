@@ -6,6 +6,7 @@ package web
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/subtle"
 	"io"
 	"io/fs"
@@ -123,6 +124,8 @@ func playlist(body []byte, base *url.URL, token string) []byte {
 	return []byte(strings.Join(lines, "\n"))
 }
 
+type linkTokenKey struct{}
+
 var embyQueryAuth = []string{"token", "api_key", "X-Emby-Token", "x-emby-token", "ApiKey"}
 
 func embyProxy(cfg *config.Config) http.Handler {
@@ -156,7 +159,9 @@ func embyProxy(cfg *config.Config) http.Handler {
 			pr.Out.Header.Del("x-emby-authorization")
 			pr.Out.Header.Del("referer")
 			pr.Out.Header.Del("origin")
-			if key != "" {
+			if id := emby.IdentityFrom(pr.In.Context()); id != nil {
+				pr.Out.Header.Set("X-Emby-Token", id.Token) // a signed-in user plays with their own Emby token
+			} else if key != "" {
 				pr.Out.Header.Set("X-Emby-Token", key)
 			}
 		},
@@ -180,7 +185,8 @@ func embyProxy(cfg *config.Config) http.Handler {
 			if !textual && !manifest {
 				return nil
 			}
-			// Playlists and PlaybackInfo can echo the key in URLs; drop it before it reaches the browser.
+			// Playlists and PlaybackInfo can echo the key (or the user's Emby token) in URLs; drop it before it
+			// reaches the browser.
 			b, err := io.ReadAll(io.LimitReader(res.Body, (16<<20)+1))
 			res.Body.Close()
 			if err != nil {
@@ -190,8 +196,13 @@ func embyProxy(cfg *config.Config) http.Handler {
 				return io.ErrShortBuffer
 			}
 			b = []byte(scrub(string(b)))
-			if manifest {
-				b = playlist(b, res.Request.URL, cfg.AppToken)
+			if id := emby.IdentityFrom(res.Request.Context()); id != nil && id.Token != "" {
+				b = bytes.ReplaceAll(b, []byte(id.Token), nil)
+			}
+			// The token this request came with (Bearer or ?token=) goes onto relative links; a cookie session
+			// needs none, the browser sends the cookie along.
+			if tok, _ := res.Request.Context().Value(linkTokenKey{}).(string); manifest && tok != "" {
+				b = playlist(b, res.Request.URL, tok)
 			}
 			res.Body = io.NopCloser(bytes.NewReader(b))
 			res.ContentLength = int64(len(b))
@@ -209,13 +220,15 @@ func embyProxy(cfg *config.Config) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if cfg.AppToken == "" || subtle.ConstantTimeCompare([]byte(requestToken(r)), []byte(cfg.AppToken)) != 1 {
+		// A session (cookie or token) was checked by auth.Check, which put its Emby user in the context;
+		// otherwise only APP_TOKEN plays.
+		if emby.IdentityFrom(r.Context()) == nil && (cfg.AppToken == "" || subtle.ConstantTimeCompare([]byte(requestToken(r)), []byte(cfg.AppToken)) != 1) {
 			httpx.Write(w, 401, map[string]string{"error": "unauthorized"})
 			return
 		}
 		// Ask for identity encoding so text bodies can be scrubbed; video bytes are not compressed anyway.
 		r.Header.Set("accept-encoding", "identity")
-		rp.ServeHTTP(w, r)
+		rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), linkTokenKey{}, requestToken(r))))
 	})
 }
 

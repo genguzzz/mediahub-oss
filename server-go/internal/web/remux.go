@@ -143,7 +143,7 @@ func (m *remuxer) openStream(w http.ResponseWriter, r *http.Request, em *emby.Cl
 	if at < 0 || at > 1e6 {
 		at = 0
 	}
-	res, err := em.Items(r.Context(), url.Values{"Ids": {id}, "Fields": {"MediaSources"}})
+	res, err := em.UserItems(r.Context(), url.Values{"Ids": {id}, "Fields": {"MediaSources"}}) // only what the user may see
 	if err != nil || len(res.Items) == 0 || len(res.Items[0].MediaSources) == 0 {
 		return nil, httpx.Errf(502, "未能读取条目")
 	}

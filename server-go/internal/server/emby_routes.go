@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/genguzzz/mediahub-oss/server-go/internal/auth"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/cache"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/clients"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/emby"
@@ -31,8 +32,13 @@ func (s *S) registerEmby(mux *http.ServeMux) {
 	}))
 
 	mux.HandleFunc("GET /v1/emby/views", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
-		folders, err := cache.Remember("emby:views", 5*time.Minute, func() ([]emby.VirtualFolder, error) {
-			return s.Emby.VirtualFolders(r.Context())
+		// Per user: a signed-in user sees only the libraries Emby gives them.
+		key := "emby:views"
+		if id := emby.IdentityFrom(r.Context()); id != nil && !id.Admin {
+			key += ":" + id.UserID
+		}
+		folders, err := cache.Remember(key, 5*time.Minute, func() ([]emby.VirtualFolder, error) {
+			return s.Emby.UserViews(r.Context())
 		})
 		if err != nil {
 			return nil, err
@@ -111,13 +117,13 @@ func (s *S) embyLatest(w http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	adult := q.Bool("adult")
+	adult := s.adultOK(r)
 	ctx := r.Context()
 	var parents []string
 	if parent != "" {
 		parents = []string{parent}
 	} else if !adult {
-		views, err := s.Emby.VirtualFolders(ctx)
+		views, err := s.Emby.UserViews(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -139,7 +145,7 @@ func (s *S) embyLatest(w http.ResponseWriter, r *http.Request) (any, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			res, err := s.Emby.Items(ctx, qv("Recursive", "true", "ParentId", p, "IncludeItemTypes", "Movie,Episode", "SortBy", "DateCreated",
+			res, err := s.Emby.UserItems(ctx, qv("Recursive", "true", "ParentId", p, "IncludeItemTypes", "Movie,Episode", "SortBy", "DateCreated",
 				"SortOrder", "Descending", "Limit", fmt.Sprint(limit), "Fields", embyFields, "EnableImageTypes", "Primary"))
 			if err != nil {
 				slog.Warn("emby latest failed", "mod", "emby", "parent", p, "err", err)
@@ -175,7 +181,7 @@ type playedRow struct {
 	Progress *int    `json:"progress"`
 }
 
-// The owner's watching as the app's Emby user: played (finished), resume (started, not finished) or recent
+// The signed-in user's watching (APP_TOKEN: the app's Emby user): played (finished), resume (started, not finished) or recent
 // (both, by last played). AV / 里番 only with adult=1 — filtered before the limit.
 func (s *S) embyPlayed(w http.ResponseWriter, r *http.Request) (any, error) {
 	q := httpx.Query(r)
@@ -187,12 +193,12 @@ func (s *S) embyPlayed(w http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	adult := q.Bool("adult")
-	uid := s.Emby.UserID()
+	adult := s.adultOK(r)
+	ctx := r.Context()
+	uid := s.Emby.UID(ctx)
 	if uid == "" {
 		return nil, httpx.Errf(503, "服务端还没登录 Emby 用户")
 	}
-	ctx := r.Context()
 	type hit struct {
 		i    emby.Item
 		kind string
@@ -210,7 +216,7 @@ func (s *S) embyPlayed(w http.ResponseWriter, r *http.Request) (any, error) {
 			qq.Set("SortOrder", "Descending")
 		}
 		var res emby.Items
-		if err := s.Emby.Get(ctx, p, qq, &res); err != nil {
+		if err := s.Emby.UserGet(ctx, p, qq, &res); err != nil {
 			slog.Warn("emby played failed", "mod", "emby", "kind", k, "err", err)
 			return nil
 		}
@@ -286,7 +292,7 @@ func (s *S) embyItems(w http.ResponseWriter, r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	noAdult := q.Get("noAdult") == "1"
+	noAdult := q.Get("noAdult") == "1" || !auth.AdultAllowed(r.Context(), s.St)
 	sortBy := map[string]string{"added": "DateCreated", "name": "SortName", "year": "ProductionYear,SortName"}[sortKey]
 	order := "Descending"
 	if sortKey == "name" {
@@ -294,7 +300,7 @@ func (s *S) embyItems(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	params := qv("Recursive", "true", "ParentId", parent, "SearchTerm", term, "IncludeItemTypes", "Movie,Series",
 		"StartIndex", fmt.Sprint(start), "Limit", fmt.Sprint(limit), "SortBy", sortBy, "SortOrder", order, "Fields", embyFields)
-	uid := s.Emby.UserID()
+	uid := s.Emby.UID(r.Context())
 	if uid != "" {
 		params.Set("UserId", uid)
 		params.Set("EnableUserData", "true")
@@ -305,7 +311,7 @@ func (s *S) embyItems(w http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		params.Set("Filters", "IsFavorite")
 	}
-	res, err := s.Emby.Items(r.Context(), params)
+	res, err := s.Emby.UserItems(r.Context(), params)
 	if err != nil {
 		return nil, err
 	}
@@ -343,13 +349,13 @@ func (s *S) embyItem(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	ctx := r.Context()
-	uid := s.Emby.UserID()
+	uid := s.Emby.UID(ctx)
 	params := qv("Ids", id, "Fields", embyFields+",Overview,Genres,CommunityRating,Status")
 	if uid != "" {
 		params.Set("UserId", uid)
 		params.Set("EnableUserData", "true")
 	}
-	res, err := s.Emby.Items(ctx, params)
+	res, err := s.Emby.UserItems(ctx, params)
 	if err != nil {
 		return nil, err
 	}
@@ -365,7 +371,7 @@ func (s *S) embyItem(w http.ResponseWriter, r *http.Request) (any, error) {
 			epParams.Set("UserId", uid)
 			epParams.Set("EnableUserData", "true")
 		}
-		if err := s.Emby.Get(ctx, "/Shows/"+id+"/Episodes", epParams, &eps); err != nil {
+		if err := s.Emby.UserGet(ctx, "/Shows/"+id+"/Episodes", epParams, &eps); err != nil {
 			return nil, err
 		}
 		by := map[int][]embyBriefT{}
@@ -856,14 +862,14 @@ func commonDir[T any](first string, rest []T, path func(T) string) string {
 
 // ---------- media and subtitles ----------
 
-// embyFull reads one item as the server's Emby user, with media sources and streams.
+// embyFull reads one item as the request's Emby user (APP_TOKEN: the server's), with media sources and streams.
 func (s *S) embyFull(ctx context.Context, id string) (*emby.Item, error) {
-	uid := s.Emby.UserID()
+	uid := s.Emby.UID(ctx)
 	if uid == "" {
 		return nil, httpx.Errf(503, "服务端还没登录 Emby 用户")
 	}
 	var it emby.Item
-	err := s.Emby.Get(ctx, "/Users/"+uid+"/Items/"+id, url.Values{"Fields": {embyFields + ",MediaSources,MediaStreams,OriginalTitle,Overview,Genres,Studios,People,Tags"}}, &it)
+	err := s.Emby.UserGet(ctx, "/Users/"+uid+"/Items/"+id, url.Values{"Fields": {embyFields + ",MediaSources,MediaStreams,OriginalTitle,Overview,Genres,Studios,People,Tags"}}, &it)
 	if ue, ok := err.(*httpx.UpstreamError); ok && (ue.Status == 404 || ue.Status == 400) {
 		return nil, httpx.Errf(404, "Emby 里没有这个条目")
 	}

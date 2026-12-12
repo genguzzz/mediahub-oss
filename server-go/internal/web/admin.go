@@ -1,7 +1,8 @@
 package web
 
-// Emby 管理 API for the web UI (/v1/embyadmin/..., APP_TOKEN via the /v1 middleware). Calls Emby directly with
-// EMBY_API_KEY; ids are checked with ^\w+$. Also the player's item info and progress reports.
+// Emby 管理 API for the web UI (/v1/embyadmin/..., admin only via auth.Check). Calls Emby directly with
+// EMBY_API_KEY; ids are checked with ^\w+$. Also the player's item info and progress reports, which every
+// signed-in user may call and which act as that user with their own Emby token (em.UserGet / UserSend).
 
 import (
 	"context"
@@ -448,7 +449,7 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 		return map[string]any{"total": res.TotalRecordCount, "items": out}, nil
 	})
 
-	// Player: PlaybackInfo (as the app's Emby user when signed in) + resume position.
+	// Player: PlaybackInfo + resume position, as the signed-in user (APP_TOKEN: the app's Emby user).
 	// The item (title, resume position) answers in milliseconds; the streams (PlaybackInfo) make Emby probe a
 	// .strm it hasn't read yet, which reads the file from 115 and takes seconds the first time. The player
 	// starts direct play from the first and only waits for the second when the file needs another route.
@@ -457,10 +458,10 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 		if err != nil {
 			return nil, err
 		}
-		uid := em.UserID()
+		uid := em.UID(r.Context()) // the signed-in user's resume position (APP_TOKEN: the app user's)
 		var it emby.Item
 		if uid != "" {
-			err = em.Get(r.Context(), "/Users/"+uid+"/Items/"+id, url.Values{"Fields": {"ProductionYear"}}, &it)
+			err = em.UserGet(r.Context(), "/Users/"+uid+"/Items/"+id, url.Values{"Fields": {"ProductionYear"}}, &it)
 		} else {
 			var res *emby.Items
 			if res, err = em.Items(r.Context(), url.Values{"Ids": {id}, "Fields": {"ProductionYear"}}); err == nil && len(res.Items) == 0 {
@@ -487,7 +488,7 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 			return nil, err
 		}
 		q := url.Values{}
-		if uid := em.UserID(); uid != "" {
+		if uid := em.UID(r.Context()); uid != "" {
 			q.Set("UserId", uid)
 		}
 		var pi struct {
@@ -495,7 +496,7 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 			PlaySessionID string `json:"PlaySessionId"`
 			ErrorCode     string
 		}
-		if err := em.Send(r.Context(), "POST", "/Items/"+id+"/PlaybackInfo", q, map[string]any{}, &pi); err != nil {
+		if err := em.UserSend(r.Context(), "POST", "/Items/"+id+"/PlaybackInfo", q, map[string]any{}, &pi); err != nil {
 			return nil, upstream("读取播放信息", err)
 		}
 		if pi.ErrorCode != "" {
@@ -542,7 +543,8 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 	})
 	registerRemux(mux, cfg, em, resolve)
 
-	// Progress reports as the app's user (UserData resume position). Skipped when the server is not signed in.
+	// Progress reports as the signed-in user (APP_TOKEN: the app's user), with that user's token. Skipped when
+	// there is no user (APP_TOKEN and the server not signed in).
 	h("POST /v1/embyadmin/playing", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var b struct {
 			Event         string `json:"event"`
@@ -555,7 +557,7 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 		if err := httpx.Body(r, &b); err != nil {
 			return nil, err
 		}
-		uid := em.UserID()
+		uid := em.UID(r.Context())
 		if uid == "" {
 			return map[string]any{"ok": false, "skipped": true}, nil
 		}
@@ -568,11 +570,11 @@ func registerAdmin(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 		var err error
 		switch b.Event {
 		case "start":
-			err = em.Send(r.Context(), "POST", p, q, nil, nil)
+			err = em.UserSend(r.Context(), "POST", p, q, nil, nil)
 		case "progress":
-			err = em.Send(r.Context(), "POST", p+"/Progress", q, nil, nil)
+			err = em.UserSend(r.Context(), "POST", p+"/Progress", q, nil, nil)
 		case "stop":
-			err = em.Send(r.Context(), "DELETE", p, q, nil, nil)
+			err = em.UserSend(r.Context(), "DELETE", p, q, nil, nil)
 		default:
 			return nil, httpx.BadRequest("")
 		}
@@ -644,9 +646,11 @@ func strList(v any) []string {
 }
 
 // resolveStream: the 115 CDN link of an item's file for the given User-Agent (the link is bound to it), via the
-// strm URL and OpenList's redirect. "" = not a strm (Emby serves the file itself).
+// strm URL and OpenList's redirect. "" = not a strm (Emby serves the file itself). The item is read as the
+// request's user (a library they may not see answers 404); without a session, as the admin.
 func resolveStream(ctx context.Context, cfg *config.Config, em *emby.Client, noFollow *http.Client, id, source, ua string) (string, int64, error) {
-	res, err := em.Items(ctx, url.Values{"Ids": {id}, "Fields": {"MediaSources"}})
+	res, err := em.UserItems(ctx, url.Values{"Ids": {id}, "Fields": {"MediaSources"}}) // only what the request's user may see
+
 	if err != nil {
 		return "", 0, upstream("读取条目", err)
 	}

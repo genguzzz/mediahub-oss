@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/http"
 	"net/url"
 	"os"
 	"regexp"
@@ -19,6 +20,7 @@ import (
 
 	"golang.org/x/text/encoding/simplifiedchinese"
 
+	"github.com/genguzzz/mediahub-oss/server-go/internal/auth"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/emby"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/httpx"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/policy"
@@ -75,6 +77,12 @@ func lastRunes(s string, n int) string {
 var adultLibs = []string{"AV", "里番"}
 
 func isAdultLib(name string) bool { return name == "AV" || name == "里番" }
+
+// adultOK: the request asks for adult content (adult=1) and, for a signed-in user, their own 成人内容 setting
+// allows it.
+func (s *S) adultOK(r *http.Request) bool {
+	return httpx.Query(r).Bool("adult") && auth.AdultAllowed(r.Context(), s.St)
+}
 
 // adultItem: an AV / 里番 item. Most items carry their file path; a collection (BoxSet) has none (Emby keeps
 // it in its own data folder), so it is judged by its first item, remembered for 10 minutes. A failed lookup

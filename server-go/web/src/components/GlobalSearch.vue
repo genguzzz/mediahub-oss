@@ -5,6 +5,7 @@ import { Search, X, Film, Tv, User, ArrowRight, Magnet } from 'lucide-vue-next'
 import Img from './ui/Img.vue'
 import { api, errText, type MediaBrief, type Person } from '../api'
 import { useScrollLock } from '../composables/scrollLock'
+import { isAdmin } from '../store'
 
 /**
  * Global search (top bar): a command-palette dialog. Works and people from TMDb as you type; the last
@@ -50,7 +51,7 @@ const rows = computed<Row[]>(() => {
   if (s) {
     out.push({ key: 'library', go: () => nav(`/library?q=${encodeURIComponent(s)}`) })
     out.push({ key: 'all', go: () => nav(`/search?q=${encodeURIComponent(s)}`) })
-    out.push({ key: 'res', go: () => nav(`/resources?kw=${encodeURIComponent(s)}`) })
+    if (isAdmin()) out.push({ key: 'res', go: () => nav(`/resources?kw=${encodeURIComponent(s)}`) })
   }
   return out
 })
@@ -123,7 +124,7 @@ defineExpose({ show })
               <button class="gs-row act" :class="{ sel: sel === idx('all') }" @click="rows[idx('all')].go()">
                 <span class="ai"><User :size="15" /></span><span class="grow">查看「{{ q.trim() }}」的全部作品和人物</span><ArrowRight :size="14" class="muted" />
               </button>
-              <button class="gs-row act" :class="{ sel: sel === idx('res') }" @click="rows[idx('res')].go()">
+              <button v-if="isAdmin()" class="gs-row act" :class="{ sel: sel === idx('res') }" @click="rows[idx('res')].go()">
                 <span class="ai"><Magnet :size="15" /></span><span class="grow">按关键词搜索资源「{{ q.trim() }}」</span><ArrowRight :size="14" class="muted" />
               </button>
             </template>

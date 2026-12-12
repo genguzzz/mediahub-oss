@@ -1,45 +1,87 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { KeyRound, Server } from 'lucide-vue-next'
+import { computed, nextTick, onMounted, ref } from 'vue'
+import { KeyRound, Server, User, Lock, Ticket } from 'lucide-vue-next'
+import Switch from '../components/ui/Switch.vue'
 import { errText } from '../api'
 import { isNative, savedServer, parseServer } from '../native'
-import { signIn, store } from '../store'
+import { signIn, signInAccount, store } from '../store'
 
-/** Token gate. In the iOS app the server address is entered here too (stored in localStorage). */
+/**
+ * Sign-in with an Emby account; with 使用邀请码注册 a new Emby account is created first. The access token
+ * (APP_TOKEN) stays available for scripts and the owner. In the iOS app the server address is entered here too.
+ */
+type Mode = 'account' | 'register' | 'token'
+const mode = ref<Mode>('account')
+const register = computed({ get: () => mode.value === 'register', set: v => setMode(v ? 'register' : 'account') })
+const username = ref('')
+const password = ref('')
+const confirmPw = ref('')
+const code = ref('')
 const token = ref('')
 const server = ref(savedServer())
 const msg = ref(store.loginMessage)
 const busy = ref(false)
-const input = ref<HTMLInputElement>()
-onMounted(() => input.value?.focus())
+const form = ref<HTMLFormElement>()
+/** Focus the first field of the mode (the server address in the app is filled once and kept). */
+const focusFirst = () => form.value?.querySelector<HTMLInputElement>('input[data-first]')?.focus()
+onMounted(focusFirst)
+
+function setMode(m: Mode) {
+  mode.value = m
+  msg.value = ''
+  nextTick(focusFirst)
+}
+
+const ready = computed(() => {
+  if (mode.value === 'token') return !!token.value.trim()
+  if (!username.value.trim() || !password.value) return false
+  return mode.value === 'account' || !!code.value.trim() && !!confirmPw.value
+})
 
 async function submit() {
-  const t = token.value.trim()
-  if (!t) return
+  if (!ready.value || busy.value) return
   let origin
   if (isNative) {
     try { origin = parseServer(server.value) } catch { msg.value = '请填写完整的服务器地址，不含路径或账号'; return }
   }
+  if (mode.value === 'register') {
+    if (password.value.length < 6) { msg.value = '密码至少 6 个字符'; return }
+    if (password.value !== confirmPw.value) { msg.value = '两次输入的密码不一致'; return }
+  }
   busy.value = true
-  msg.value = '正在验证…'
+  msg.value = mode.value === 'register' ? '正在注册…' : '正在登录…'
   try {
-    await signIn(t, origin)
+    if (mode.value === 'token') await signIn(token.value.trim(), origin)
+    else await signInAccount({ username: username.value.trim(), password: password.value, ...(mode.value === 'register' ? { code: code.value.trim() } : {}) }, origin)
   } catch (e) {
     msg.value = errText(e)
   } finally { busy.value = false }
 }
+const action = computed(() => (mode.value === 'register' ? (busy.value ? '正在注册…' : '注册并登录') : busy.value ? '正在登录…' : '登录'))
 </script>
 
 <template>
   <div class="login">
-    <form class="card" @submit.prevent="submit">
+    <form ref="form" class="card" @submit.prevent="submit">
       <img src="/web/icon.svg" alt="" class="logo" />
       <h1>影库</h1>
-      <p class="muted">连接你的媒体服务器，继续上次的放映。</p>
+      <p class="muted">{{ mode === 'token' ? '用访问令牌进入影库。' : mode === 'register' ? '用邀请码创建影库账号，同时就是你的 Emby 账号。' : '用你的 Emby 账号登录，继续上次的放映。' }}</p>
       <label v-if="isNative" class="inp"><Server :size="15" /><input v-model="server" type="url" placeholder="服务器地址，https://…" autocomplete="url" autocapitalize="off" /></label>
-      <label class="inp"><KeyRound :size="15" /><input ref="input" v-model="token" type="password" placeholder="访问令牌" autocomplete="current-password" /></label>
-      <button class="btn primary lg" type="submit" :disabled="busy || !token.trim()">{{ busy ? '正在验证…' : '进入影库' }}</button>
+
+      <template v-if="mode === 'token'">
+        <label class="inp"><KeyRound :size="15" /><input data-first v-model="token" type="password" placeholder="访问令牌" autocomplete="current-password" /></label>
+      </template>
+      <template v-else>
+        <label v-if="mode === 'register'" class="inp"><Ticket :size="15" /><input data-first v-model="code" placeholder="邀请码" autocomplete="off" autocapitalize="characters" spellcheck="false" /></label>
+        <label class="inp"><User :size="15" /><input :data-first="mode === 'account' || undefined" v-model="username" placeholder="用户名" :autocomplete="mode === 'register' ? 'off' : 'username'" autocapitalize="off" spellcheck="false" /></label>
+        <label class="inp"><Lock :size="15" /><input v-model="password" type="password" placeholder="密码" :autocomplete="mode === 'register' ? 'new-password' : 'current-password'" /></label>
+        <label v-if="mode === 'register'" class="inp"><Lock :size="15" /><input v-model="confirmPw" type="password" placeholder="再次输入密码" autocomplete="new-password" /></label>
+        <div class="row reg"><span class="grow small">使用邀请码注册</span><Switch v-model="register" aria-label="使用邀请码注册" /></div>
+      </template>
+
+      <button class="btn primary lg" type="submit" :disabled="busy || !ready">{{ mode === 'token' ? (busy ? '正在验证…' : '进入影库') : action }}</button>
       <div v-if="msg" class="msg small" :class="{ 'err-t': !busy }">{{ msg }}</div>
+      <button type="button" class="btn ghost sm alt" @click="setMode(mode === 'token' ? 'account' : 'token')">{{ mode === 'token' ? '使用账号登录' : '使用访问令牌' }}</button>
     </form>
   </div>
 </template>
@@ -53,7 +95,9 @@ p { margin: -6px 0 4px; font-size: var(--fs-sm); line-height: 1.6; }
 .inp { display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 12px; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 10px; color: var(--text-3); }
 .inp:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
 .inp input { all: unset; flex: 1; min-width: 0; color: var(--text-1); font-size: var(--fs-lg); }
+.reg { padding: 0 2px; color: var(--text-2); }
 .btn.lg { height: 48px; }
+.alt { justify-self: center; color: var(--text-3); }
 .msg { text-align: center; color: var(--text-3); }
 @media(max-width:700px){.login{place-items:end center;padding-bottom:max(10vh,env(safe-area-inset-bottom));background-position:70% center}.card{padding:24px}}
 </style>

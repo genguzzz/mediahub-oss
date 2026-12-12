@@ -15,15 +15,15 @@ npm run build    # vue-tsc type check, then dist/ — commit dist/ with the sour
 
 ### iOS (Capacitor)
 
-`web/capacitor.config.ts` (placeholder app id `com.example.mediahub`, `webDir: dist`) is ready for `npx cap add ios`; the native project is not in this repo. In the app (`src/native.ts`, `isNative`) the login screen also asks for the server address, stored in `localStorage` (`mh_server`); every `/v1` call goes to that origin with `Authorization: Bearer`. Every URL is built by `apiUrl()`; images, video and subtitles go through `mediaUrl()`, which adds `?token=` (an `<img>` or `<video>` cannot send a header). The server answers CORS for any origin, as the Node server did (`cmd/mediahub` middleware: `access-control-allow-origin: *`, OPTIONS → 204): auth is a bearer token, never a cookie, so this covers `capacitor://localhost` and the app's web preview without exposing anything. Direct play redirects to the CDN, so the `<video>` element has no `crossorigin` attribute.
+`web/capacitor.config.ts` (placeholder app id `com.example.mediahub`, `webDir: dist`) is ready for `npx cap add ios`; the native project is not in this repo. In the app (`src/native.ts`, `isNative`) the login screen also asks for the server address, stored in `localStorage` (`mh_server`); every `/v1` call goes to that origin with `Authorization: Bearer` (an account sign-in asks for a session token, `bearer: true`, instead of the cookie). Every URL is built by `apiUrl()`; images, video and subtitles go through `mediaUrl()`, which adds `?token=` when the device keeps a token (an `<img>` or `<video>` cannot send a header). The server answers CORS for any origin, as the Node server did (`cmd/mediahub` middleware: `access-control-allow-origin: *`, OPTIONS → 204), never with credentials: a foreign page cannot send the session cookie (SameSite=Strict, and cookie-authenticated changes must come from the same origin), so this covers `capacitor://localhost` and the app's web preview without exposing anything. Direct play redirects to the CDN, so the `<video>` element has no `crossorigin` attribute.
 
 ## Routes (Go)
 
 | Route | Auth | What |
 |---|---|---|
 | `GET /`, `GET /web/`, `GET /web/...` | none | `index.html` and the built assets |
-| `GET/HEAD /emby/Videos/...`, `DELETE /emby/Videos/ActiveEncodings` | APP_TOKEN (bearer, or `?token=` on GET/HEAD, checked here); every other `/emby` path is 404 | Reverse proxy to `EMBY_PLAY_URL` for playback only. HLS playlists get the token added to their relative segment and playlist links. Before forwarding it strips the token, cookies and any `api_key` and adds `X-Emby-Token` server-side. Redirects (playback 302 to the CDN) go to the browser and are not followed. The key is scrubbed from text bodies (m3u8, JSON) and from `Location`. |
-| `GET /v1/embyadmin/info` | /v1 middleware | `/System/Info` and whether the server is signed in as the app's Emby user |
+| `GET/HEAD /emby/Videos/...`, `DELETE /emby/Videos/ActiveEncodings` | any session (cookie, bearer or `?token=` on GET/HEAD) or APP_TOKEN; every other `/emby` path is 404 | Reverse proxy to `EMBY_PLAY_URL` for playback only. HLS playlists get the request's token (bearer or `?token=`; none for a cookie session) added to their relative segment and playlist links. Before forwarding it strips the token, cookies and any `api_key` and adds `X-Emby-Token` server-side: the session user's own Emby token, or the admin key for APP_TOKEN. Redirects (playback 302 to the CDN) go to the browser and are not followed. The key and the user's token are scrubbed from text bodies (m3u8, JSON) and from `Location`. |
+| `GET /v1/embyadmin/info` | admin | `/System/Info` and whether the server is signed in as the app's Emby user |
 | `GET /v1/embyadmin/sessions` | 〃 | `/Sessions` with something playing (item, position, transcode reasons) |
 | `GET /v1/embyadmin/libraries` | 〃 | `/Library/VirtualFolders` with movie, series and episode counts and scan progress |
 | `POST /v1/embyadmin/libraries/scan {id?}` | 〃 | Without an id: `/Library/Refresh`. With an id: `/Items/{id}/Refresh` |
@@ -32,14 +32,20 @@ npm run build    # vue-tsc type check, then dist/ — commit dist/ with the sour
 | `POST /v1/embyadmin/items/{id}/identify/search {name, year, providers}` | 〃 | `POST /Items/RemoteSearch/{Movie\|Series…}` |
 | `POST /v1/embyadmin/items/{id}/identify/apply {result, replaceImages}` | 〃 | `POST /Items/RemoteSearch/Apply/{id}` |
 | `GET /v1/embyadmin/users` | 〃 | `/Users` (admin, disabled, folder access) |
+| `POST /v1/embyadmin/users {username, password}` | 〃 | New Emby user (`internal/auth`, as registration without an invite) |
+| `DELETE /v1/embyadmin/users/{id}` | 〃 | Deletes the Emby user (with its watch history), then this server's sessions and settings of it. Not yourself, not the server's `EMBY_USER`, not the last administrator |
+| `POST /v1/embyadmin/users/{id}/password {password}` | 〃 | Resets the password (Emby `ResetPassword`, then the new one); the user's other sessions end and their Emby tokens are revoked |
+| `POST /v1/embyadmin/users/{id}/disabled {disabled}` | 〃 | Sets `Policy.IsDisabled`; disabling ends the user's sessions. Same limits as delete |
 | `GET/POST /v1/embyadmin/users/{id}/libraries {all, folders}` | 〃 | Reads the whole `/Users/{id}` Policy, sets EnableAllFolders and EnabledFolders (using the id form the policy already uses) and posts the whole policy back |
 | `GET /v1/embyadmin/tasks`, `POST …/tasks/{id}/run`, `POST …/tasks/{id}/stop` | 〃 | `/ScheduledTasks?IsHidden=false`; run and stop through `/ScheduledTasks/Running/{id}` |
 | `GET /v1/embyadmin/activity?start&limit` | 〃 | `/System/ActivityLog/Entries` |
-| `GET /v1/embyadmin/play/{id}` | 〃 | the item and the resume position, answered at once |
-| `GET /v1/embyadmin/play/{id}/sources` | 〃 | PlaybackInfo (as the app's Emby user when signed in). The first call on a strm Emby has never analyzed takes about 5 s while Emby probes the file, so the player does not wait for it |
-| `POST /v1/embyadmin/playing {event, itemId, mediaSourceId, positionTicks, paused, playSession}` | 〃 | Start, progress and stop through `/Users/{uid}/PlayingItems/{id}`. Skipped (`skipped:true`) when the server has no Emby user session |
-| `GET /v1/remux/open/{id}?source&audio&t` | 〃 | Starts an audio-only conversion (below) at `t` and answers `{url, start, ms}` once the first bytes exist; `start` is the film time the stream begins at |
-| `GET /v1/remux/play/{sid}` | APP_TOKEN, `?token=` allowed | That conversion's output, a progressive fragmented MP4; one viewer, gone after it ends or 30 s unclaimed |
+| `GET /v1/embyadmin/play/{id}` | any session | the item and the signed-in user's resume position (APP_TOKEN: the app user's), answered at once |
+| `GET /v1/embyadmin/play/{id}/sources` | any session | PlaybackInfo as the signed-in user, with their Emby token (APP_TOKEN: the app's Emby user). The first call on a strm Emby has never analyzed takes about 5 s while Emby probes the file, so the player does not wait for it |
+| `GET /v1/embyadmin/stream/{id}/link` | any session | The 115 CDN link for direct play; the item is read as the signed-in user, so a library they may not see answers 404 |
+| `POST /v1/embyadmin/playing {event, itemId, mediaSourceId, positionTicks, paused, playSession}` | any session | Start, progress and stop through `/Users/{uid}/PlayingItems/{id}` as the signed-in user with their token. Skipped (`skipped:true`) for APP_TOKEN when the server has no Emby user session |
+
+| `GET /v1/remux/open/{id}?source&audio&t` | any session | Starts an audio-only conversion (below) at `t` and answers `{url, start, ms}` once the first bytes exist; `start` is the film time the stream begins at |
+| `GET /v1/remux/play/{sid}` | any session (cookie, or `?token=`) | That conversion's output, a progressive fragmented MP4; one viewer, gone after it ends or 30 s unclaimed |
 
 Ids are checked against `^\w+$`. Errors use `httpx.Errf` with Chinese messages.
 
@@ -66,9 +72,26 @@ image): video copied, the chosen audio track to AAC stereo, written as one progr
   Emby, since the stream knows only what has arrived.
 - Up to 3 conversions at once; each costs one audio encode (the video is copied).
 
+## Accounts (`internal/auth`)
+
+People sign in with their **Emby accounts**; there is no user database of our own. Admin = Emby `Policy.IsAdministrator`.
+
+- **Sign-in** `POST /v1/auth/login {username, password, bearer?}` → Emby `POST /Users/AuthenticateByName` with a DeviceId of its own per session (so logging out one browser leaves the others signed in). The server stores a session — Emby user id, name, admin flag and that user's Emby access token — in the store (`sessions`, keyed by the SHA-256 of the session token, so restarts keep everyone signed in and the database holds no usable session token). The browser gets an opaque `mhs_…` token in the `mh_session` cookie (HttpOnly, Secure unless `COOKIE_INSECURE=1`, SameSite=Strict, `SESSION_DAYS`); with `bearer:true` (the iOS shell) the token is in the answer instead and goes in `Authorization: Bearer`. A session unused for `SESSION_DAYS` ends.
+- **Every request** with a session re-reads its Emby user at most every 5 minutes with the user's own token: a revoked token, a deleted or disabled user ends the session; admin rights follow Emby.
+- **Logout** `POST /v1/auth/logout` deletes the session, revokes its Emby token (`/Sessions/Logout`) and clears the cookie. `GET /v1/auth/me` says who is signed in (`kind: emby|app`, `admin`, `adult`). `PUT /v1/auth/prefs {adult}` keeps 成人内容 per Emby user on the server (`userprefs`).
+- **Registration** `POST /v1/auth/register {code, username, password, bearer?}` needs an invite code: `POST /Users/New`, set the password, then the policy of `EMBY_USER_TEMPLATE` (never administrator, never disabled) or, without a template, Emby's default with every library except AV / 里番 and no deleting; then it signs the new user in. A failed step deletes the half-made user. Names: 2–32 letters, digits, CJK and `_ - . @`; passwords 6–128 characters. Taken names answer 用户名已被使用.
+- **Invites** (`invites`): `GET /v1/invites`, `POST /v1/invites {uses 1–100, days 0–365 (0 = never), note}`, `POST /v1/invites/{id}/revoke`, `DELETE /v1/invites/{id}`. Codes are `XXXXX-XXXXX` without look-alike characters; case and dashes do not matter when typed. A code is checked against every invite in constant time; registrations run one at a time so a code is never used more often than allowed; each use records the Emby user and time.
+- **Limits**: 20 sign-ins per IP and 8 per user name in 10 minutes (a success clears the name's count); 10 registrations per IP an hour. The IP is the connection's unless `TRUST_PROXY=1` (then `X-Real-IP` / `X-Forwarded-For`).
+- **CSRF**: the cookie is SameSite=Strict, CORS never allows credentials, and a cookie-authenticated POST/PUT/DELETE (and a cookie sign-in) must come from this origin (`Origin` / `Sec-Fetch-Site`), otherwise 403 请求来源不对.
+- **Logs** name the user and the action, never a password or token.
+
+**Who may call what.** `APP_TOKEN` (Bearer) is an admin credential for scripts, the iOS app and the owner: everything under `/v1` as before, acting as the server's app Emby user (`EMBY_USER`). An Emby administrator's session has the same reach, acting as themselves. Any other session gets playback and browsing only (`auth.UserAllowed`): `/v1/session`, `/v1/auth/*`, `/v1/emby/{home,views,latest,played,items}`, `/v1/emby/item/{id}` and its `/state`, `/v1/embyadmin/play/*`, `/stream/{id}/link`, `/playing`, `/v1/img/*`, `/v1/media|tmdb|discover/*`, `/v1/reviews`, and `/emby/Videos/...`. Everything else (ingest, tasks, downloaders, health and system status, settings and config, Emby 管理, invites, users) answers 403 需要管理员权限.
+
+**Per-user data.** Resume positions, played state and favourites, the home rows 继续观看 / 接着追剧, 观看记录, library views and items (`UserId` set, so Emby applies the user's library access), the player's position and progress reports, and the `/emby` proxy all use the signed-in user's Emby identity and token (`emby.Identity` in the request context; `Client.UID`, `UserGet`, `UserSend`, `UserItems`, `UserViews`). Shared caches (library lookups, images) keep using the admin key. For a session, `adult=1` counts only when that user's own 成人内容 setting is on.
+
 ## Auth in the browser
 
-The access token is entered once and stored in `localStorage` (no cookie; an old `mh_token` cookie is expired on start). Every `/v1` fetch, including the SSE search stream (read with `fetch`, not `EventSource`), sends `Authorization: Bearer`. `?token=` is accepted only on GET/HEAD of `/v1/img/...`, `/v1/subs/file` and `/emby/Videos/...`, the URLs an `<img>`, `<video>` or `<track>` loads. A 401 clears the token and shows the login form again. The Emby key and the token never appear in the HTML or JS.
+The login page takes an Emby user name and password, or with 使用邀请码注册 an invite code, user name, password and confirmation; 使用访问令牌 switches to the APP_TOKEN. A browser signed in with an account keeps nothing readable by scripts (the session is the HttpOnly cookie; fetches use `credentials: 'same-origin'`). The access token, when used, is stored in `localStorage` (an old `mh_token` cookie is expired on start) and sent as `Authorization: Bearer` on every `/v1` fetch, including the SSE search stream (read with `fetch`, not `EventSource`). `?token=` is accepted only on GET/HEAD of `/v1/img/...`, `/v1/subs/file` and `/emby/Videos/...`, the URLs an `<img>`, `<video>` or `<track>` loads. A 401 signs out and shows the login form again. The Emby key, Emby tokens and the session token never appear in the HTML or JS. The header's account menu shows who is signed in with 设置 and 退出登录; pages and buttons for administrators (订阅, 入库, 下载器, 仪表盘, Emby 管理, 健康检查, 刷新元数据 / 识别 / 删除, 订阅 / 搜索资源 / 自动入库) are hidden for other accounts and their routes redirect to 首页.
 
 ## Front-end structure
 
@@ -121,8 +144,9 @@ How it plays, and why (measured against a 115 strm library):
 | 订阅 | `#/subscribe?type&id=` (`#/subscribe/{id}` redirects) | `/v1/subscriptions`, `/v1/subscriptions/{id}`, `POST …/{id}/search`, `DELETE …/{id}`; the strip under the tabs shows `/v1/subscriptions/status` (last RSS check, last auto-subscribe run and what it skipped) with 检查 RSS (`POST …/rss/run`) and 运行自动订阅 (`POST …/auto/run`, only when `AUTO_SUBSCRIBE` is set) |
 | 入库任务 | `#/tasks?f=&hash=` | `/v1/pipeline` (every 5 s while visible), `…/{hash}/events`, `/files`, `/candidates`, `/reselect`, `/retry {mode}`, `/cancel`, `/delete {files}`, `POST /v1/pipeline/run`; 黑名单 tab: `/v1/blacklist`, `POST /v1/blacklist/remove` |
 | 下载器 | `#/downloads?t=115\|qb\|openlist` | `/v1/offline` (15 s), `POST /v1/offline/delete`; `/v1/qb?filter=` (5 s), `POST /v1/qb/action`; `/v1/openlist` (10 s) |
-| Emby 管理 | `#/admin/{overview,libraries,users,tasks,log}` | `/v1/embyadmin/*` (tasks poll every 2 s while one is running) |
+| Emby 管理 | `#/admin/{overview,libraries,users,invites,tasks,log}` | `/v1/embyadmin/*` (tasks poll every 2 s while one is running). 用户 (`components/UserAdmin.vue`): 新建用户, 可见媒体库, 重设密码, 禁用 / 启用, 删除 (one action: deletes the Emby account and its watch history, signs it out everywhere; asks first). 邀请码 (`components/InviteAdmin.vue`): 新建 with uses, days and a note (copied on creation), 复制, 撤销, 删除, and who registered with each |
 | 健康检查 | `#/health` | `/v1/system/status` (shown if the server has it), `/v1/health`, `POST /v1/health/run`, `POST /v1/health/fix` |
-| 设定 | `#/settings` | Token (and server address in the app), theme (dark by default), adult content, `POST /v1/cache/clear`, `/v1/config` (read-only), `/v1/system/status` |
+| 设定 | `#/settings` | 账号 (who is signed in, 退出登录) or, with the access token, 更换访问令牌 (and server address in the app), theme (dark by default), adult content (`PUT /v1/auth/prefs` for accounts, this device for the token); for admins `POST /v1/cache/clear`, `/v1/config` (read-only), `/v1/system/status` |
+| 登录 | (no hash: shown while signed out) | `POST /v1/auth/login`, `POST /v1/auth/register`, then `/v1/auth/me` and `/v1/session` |
 
-Anyone holding APP_TOKEN gets the Emby admin key's rights through `/v1/embyadmin` (and playback through `/emby/Videos`). Treat the token like an Emby admin password.
+Anyone holding APP_TOKEN gets the Emby admin key's rights through `/v1/embyadmin` (and playback through `/emby/Videos`). Treat the token like an Emby admin password; give people accounts instead.

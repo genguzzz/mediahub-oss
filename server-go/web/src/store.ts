@@ -1,13 +1,16 @@
 import { reactive } from 'vue'
-import { api, errText, getToken, setToken, setUnauthorizedHandler, setServices, type Services, type Overview, type Subscription } from './api'
+import { api, post, errText, getToken, setToken, setUnauthorizedHandler, setServices, type Me, type Services, type Overview, type Subscription } from './api'
 import { isNative } from './native'
 import { applyTheme, savedTheme, type ThemeId } from './theme'
 
 /** App-wide state: sign-in, preferences, toasts, the confirm dialog and a few shared lookups. */
 export const store = reactive({
   authed: false,
-  checking: !!getToken(),
+  /** at start: is there a session (cookie or saved token)? */
+  checking: true,
   loginMessage: '',
+  /** who is signed in */
+  me: null as Me | null,
   theme: savedTheme(),
   adult: localStorage.getItem('mh_adult') === '1',
   /** running ingest tasks (navigation badge), from /v1/overview */
@@ -25,24 +28,58 @@ export function setTheme(t: ThemeId) {
   }
 }
 
-export function setAdult(on: boolean) {
+/** Admin pages and actions: an Emby administrator, or the APP_TOKEN. */
+export const isAdmin = () => !!store.me?.admin
+
+/** 成人内容: an account keeps it on the server (each Emby user their own); the APP_TOKEN in this device. */
+export async function setAdult(on: boolean) {
+  if (store.me?.kind === 'emby') {
+    await post('/v1/auth/prefs', { adult: on }, { method: 'PUT' })
+    store.me.adult = on
+  } else {
+    localStorage.setItem('mh_adult', on ? '1' : '0')
+  }
   store.adult = on
-  localStorage.setItem('mh_adult', on ? '1' : '0')
 }
 
-export async function signIn(token: string, origin?: string) {
+/** Reads who is signed in (cookie or the given/saved token) and what the server offers. */
+async function enter(token = getToken(), origin?: string) {
+  const { user } = await api<{ user: Me }>('/v1/auth/me', { quiet401: true, token, origin })
   const state = await api<Services>('/v1/session', { quiet401: true, token, origin })
-  if (typeof state?.emby !== 'boolean') throw new Error('未能识别影库服务器')
+  if (typeof state?.emby !== 'boolean' || !user) throw new Error('未能识别影库服务器')
   if (isNative && origin) localStorage.setItem('mh_server', origin)
   setServices(state)
   setToken(token)
+  store.me = user
+  store.adult = user.kind === 'emby' ? !!user.adult : localStorage.getItem('mh_adult') === '1'
   store.authed = true
   store.loginMessage = ''
 }
 
-export function signOut(message = '') {
+/** Sign in with the access token (APP_TOKEN). */
+export const signIn = (token: string, origin?: string) => enter(token, origin)
+
+/** At start: an existing session (cookie or saved token) signs in by itself; otherwise the login page shows. */
+export async function resume() {
+  try { await enter() } catch (e: any) {
+    if (e?.status !== 401) store.loginMessage = errText(e)
+  } finally { store.checking = false }
+}
+
+/**
+ * Sign in with an Emby account, or register one with an invite code. In a browser the server sets an HttpOnly
+ * cookie; the iOS app asks for a token instead (bearer) and keeps it like the access token.
+ */
+export async function signInAccount(body: { username: string; password: string; code?: string }, origin?: string) {
+  const path = body.code ? '/v1/auth/register' : '/v1/auth/login'
+  const r = await api<{ user: Me; token?: string }>(path, { body: { ...body, bearer: isNative }, quiet401: true, token: '', origin, timeoutMs: 60000 })
+  await enter(r.token || '', origin)
+}
+
+function clearLocal(message: string) {
   setToken('')
   setServices()
+  store.me = null
   store.subs.clear()
   store.running = 0
   store.subsLoaded = false
@@ -50,9 +87,17 @@ export function signOut(message = '') {
   store.loginMessage = message
 }
 
+/** 退出登录: ends the session on the server (and its Emby token), then forgets it here. */
+export async function signOut(message = '') {
+  if (store.me?.kind === 'emby') {
+    try { await post('/v1/auth/logout', {}, { quiet401: true }) } catch (e) { console.warn('未能在服务端退出：', errText(e)) }
+  }
+  clearLocal(message)
+}
+
 setUnauthorizedHandler(() => {
-  if (!getToken()) return
-  signOut('访问令牌不正确或已更换，请重新输入')
+  if (!store.authed) return
+  clearLocal(store.me?.kind === 'app' ? '访问令牌不正确或已更换，请重新输入' : '登录已失效，请重新登录')
 })
 
 // ---------- toasts ----------
@@ -90,7 +135,7 @@ export async function attempt<T>(failText: string, fn: () => Promise<T>): Promis
 
 // ---------- shared lookups ----------
 export async function loadSubs(force = false) {
-  if (store.subsLoaded && !force) return
+  if (!isAdmin() || store.subsLoaded && !force) return
   try {
     const r = await api<{ items: Subscription[] }>('/v1/subscriptions', { timeoutMs: 45000 })
     const m = new Map<string, Subscription>()
