@@ -48,10 +48,12 @@ iPhone 影库 / 浏览器 ──HTTPS──▶ mediahub (Go, :8793)
 
 `$DATA_DIR/mediahub.db`（SQLite，WAL）：集合 `tasks`（以 info hash 为键，字段沿用插件任务结构）、`subs`、`subs_ended`（删除或完成过的订阅，自动订阅不再加回来）、`blacklist`、`settings`、`sessions`（登录会话，以令牌的 SHA-256 为键）、`invites`（邀请码）、`userprefs`（每个 Emby 用户的设置）；表 `events`（每个任务最近 60 条）。`$DATA_DIR` 下还有沿用 Node 版的文件：`stats/`、`events/`（埋点）、`logs/`、`feedback/`、`cache-control.json`、`app-config.json`，所以可以直接把旧的 DATA_DIR 挂进来。
 
-## 分阶段
+## 进度
 
-1. **本阶段**：App 主要 `/v1` 接口；TMDb 搜索/详情/发现（TMDb 榜单 + Bangumi 每日放送；api.bgm.tv 从服务器要 15–25 秒且偶尔 502，所以保留上一次取到的放送表直接用，超过 6 小时在后台刷新，失败时记日志并继续用旧的）；渐进资源搜索 + 选片打分；AV / 里番入库（见下文「AV 与里番」）；影视入库（115 离线 → strm → Emby 刷新 → 推送确认）、任务列表/事件/重试/取消/删除/黑名单/换资源；订阅（新增、删除、每集状态、定时搜索）；在线源目录；OTA；Web 界面（浏览、播放、Emby 管理、发现、搜索入库、订阅、任务、健康）；Dockerfile。
-2. **下一阶段**：NAS 缓冲的逐个上传、合并季/绝对集号换算的全部细节、自动补字幕（sub_share）、豆瓣榜单、字幕安装（`POST /v1/emby/item/{id}/subtitles/install`；在线字幕搜索 `/v1/subs/search|files|read` 已实现，见 `internal/subsearch`）、AI 助手（`/v1/ai/*`）、UGC（B 站 / YouTube）。这些接口在本阶段返回 501 和中文说明，App 里对应功能显示错误而不是崩溃。
+改造的来龙去脉、切换步骤和提交记录见 [docs/GO_SERVER.md](../docs/GO_SERVER.md)。
+
+- **已有**：App 的全部主要 `/v1` 接口；TMDb 搜索/详情/发现（TMDb 榜单 + Bangumi 每日放送；api.bgm.tv 从服务器要 15–25 秒且偶尔 502，所以保留上一次取到的放送表，超过 6 小时在后台刷新，失败时记日志并继续用旧的）；渐进资源搜索 + 选片打分；影视、AV、里番入库（115 离线、NAS 缓冲、strm、Emby 确认）、任务列表/事件/重试/取消/删除/黑名单/换资源；订阅、RSS、自动订阅新番；在线字幕搜索；在线源目录；OTA；Emby 账号与邀请；Web 界面（浏览、播放器、Emby 管理、发现、搜索入库、订阅、任务、健康）；Dockerfile。
+- **还没有**（接口返回 501 和中文说明，App 里显示错误而不是崩溃）：合并季/绝对集号换算的全部细节、自动补字幕（sub_share）、字幕安装（`POST /v1/emby/item/{id}/subtitles/install`）、豆瓣相关推荐、AI 助手（`/v1/ai/*`）、UGC（B 站 / YouTube）、插件维护接口；iOS 壳（Capacitor）还没做。
 
 ## AV 与里番
 
@@ -81,4 +83,5 @@ docker build -t mediahub-go .
 - 已验证（隔离测试栈：真实 Emby 4.10 + OpenList 4.2，本地存储模拟 115）：服务启动、令牌鉴权、Emby 事件连接；`/v1/emby/*`（库、最新、条目、媒体信息、扫描）、`/v1/drive/list`、`/v1/openlist`、`/v1/overview`、`/v1/stats`、`/v1/health`、`/v1/system/status`、`/v1/pipeline`、`/v1/blacklist`、`/v1/history`、`/v1/subscriptions`、`/v1/sources`、`/v1/catalog`、`/admin/config`、OTA manifest；关键词资源搜索（SSE，Nyaa / AnimeTosho / Mikan / 动漫花园）；TMDb（作品搜索、详情、发现、人物、智能搜索、订阅新建 / 详情 / 取消、入库计划试跑）。
 - Web 界面（`web/`，Vue）：在桌面 1440×900 和手机 375×812 下逐页点过全部页面，控制台无报错；经 `/emby/Videos` 直接播放 strm；把每个请求人为延迟 1.5 秒，用浏览器的布局偏移接口测得各页累计偏移为 0（桌面仪表盘约 0.003）；`capacitor://localhost` 的预检通过。iOS 壳（Xcode 工程、IPA）还没有做。
 - 用假服务测过（`internal/testfake`，`go test ./...`）：经 Prowlarr 搜索与选片、提交 115 离线 → OpenList 写 strm、115 失败转 qBittorrent 缓冲 → 复制到 115 → strm、改为另一部、订阅搜索提交、RSS 命中订阅、自动订阅新番及各项守卫、系统状态各行。
-- 未对真服务验证（测试环境没有对应账号）：115 离线提交与跟踪、qBittorrent 缓冲、Prowlarr 索引器（包括空关键词取 RSS）、Bangumi 每日放送、FlareSolverr 出口。
+- 在正式环境上跑过（真实 115、OpenList、Emby、Prowlarr、MDC）：影视入库与 Emby 推送确认、网页播放（含只转音频、两路重新封装、内嵌字幕）、Bangumi 每日放送、健康检查全部各项、AV 经 MDC 刮削整理入库（收件箱里卡住的两个文件）、里番状态导入；里番的 Bangumi 识别经 Emby 插件的接口形状核对过。
+- 还没在正式环境走过：新提交一部 AV / 里番从下载到入库的全程（假服务里测过）、NAS 缓冲（qBittorrent）、里番追更目录与 sukebei RSS（`HENTAI_AUTO` 关着）、AniDB 标题表下载。

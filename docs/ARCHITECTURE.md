@@ -2,7 +2,7 @@
 
 How the pieces talk to each other, the ingest pipeline, and known traps.
 
-This page describes the Node server (`server/`) with MoviePilot and the Prowlarr115 plugin. The Go server (`server-go/`) does all of it in one process without MoviePilot; what replaced each MoviePilot dependency is in [server-go/docs/moviepilot-removal.md](../server-go/docs/moviepilot-removal.md).
+This page describes the Node server (`server/`) with MoviePilot and the Prowlarr115 plugin. The Go server (`server-go/`) does all of it in one process without MoviePilot; what replaced each MoviePilot dependency is in [server-go/docs/moviepilot-removal.md](../server-go/docs/moviepilot-removal.md), and the rewrite as a whole (why, what is new, switching over, what is not ported) in [GO_SERVER.md](GO_SERVER.md).
 
 ## Architecture
 

@@ -20,6 +20,7 @@ iPhone App (Expo) ──HTTPS──► 后端 (Fastify)
 |---|---|
 | `app/` | Expo SDK 58 / Expo Router iOS 客户端，原生播放器模块基于 AetherEngine，JS 层改动走 OTA |
 | `server/` | Fastify 后端（Node 22，直接运行 `.ts`），聚合 MoviePilot / Emby / 在线源，托管 OTA 更新 |
+| `server-go/` | Go 版后端：一个进程替换 `server/` + MoviePilot + 插件，App 接口不变，另带 Web 界面（浏览、播放、入库、订阅、管理）。改了什么、怎么切换：[`docs/GO_SERVER.md`](docs/GO_SERVER.md) |
 | `plugin/prowlarr115/` | MoviePilot V3 插件：多关键词搜索、选片打分、115 离线、strm 生成、字幕、Emby 刮削确认、AV/里番入库 |
 | `deploy/` | 示例配置：nginx 分流、go-emby2openlist 配置模板、MoviePilot compose；`deploy/compose/` 整套 docker compose |
 | `docker/` | compose 用到的镜像（后端、MoviePilot+插件、OpenList、ge2o、网关），`.github/workflows/docker.yml` 发布到 GHCR |

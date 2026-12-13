@@ -4,9 +4,9 @@ import "testing"
 
 func TestInternalURL(t *testing.T) {
 	for u, internal := range map[string]bool{
-		"http://emby-openlist:5244":      true,
+		"http://openlist:5244":           true,
 		"http://127.0.0.1:15244":         true,
-		"http://192.168.1.2:5244":        true,
+		"http://10.0.0.2:5244":           true,
 		"http://172.18.0.1:5244":         true,
 		"http://localhost:5244":          true,
 		"https://media.example.com:8920": false,

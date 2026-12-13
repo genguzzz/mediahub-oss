@@ -1,6 +1,6 @@
 # 影库 (mediahub) — working rules
 
-iPhone client for a home media stack: an Emby client with its own player, plus search → pick → ingest (115 offline / NAS buffer → strm → scrape) with every stage visible. `app/` Expo (SDK 58, Expo Router) · `server/` Node 22 + Fastify (type stripping) · `plugin/prowlarr115/` MoviePilot V3 plugin · `.github/workflows/ios.yml` builds an unsigned IPA.
+iPhone client for a home media stack: an Emby client with its own player, plus search → pick → ingest (115 offline / NAS buffer → strm → scrape) with every stage visible. `app/` Expo (SDK 58, Expo Router) · `server/` Node 22 + Fastify (type stripping) · `plugin/prowlarr115/` MoviePilot V3 plugin · `server-go/` Go server replacing `server/` + MoviePilot + the plugin in one process, with a Vue web UI ([docs/GO_SERVER.md](docs/GO_SERVER.md)) · `.github/workflows/ios.yml` builds an unsigned IPA.
 
 @~/.config/mediahub/NOTES.md
 
@@ -37,7 +37,7 @@ iPhone ──direct──▶ Emby (browse/play; playback 302 to the 115 CDN)
 ```
 
 - New NAS-side data → a `/hub/*` route in `plugin/prowlarr115/hub.py`, then a `/v1/*` route in `server/`. Emby/qB/OpenList/115 credentials stay in the plugin config; the server holds only MP's key, its own tokens and the app's Emby account.
-- Pipeline, selection policy, statuses, push and health design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). App structure and UI rules: [docs/APP.md](docs/APP.md). Player and native modules: [docs/PLAYER.md](docs/PLAYER.md). AI assistant (tools, settings, proxy rule): [docs/AI.md](docs/AI.md).
+- Pipeline, selection policy, statuses, push and health design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). App structure and UI rules: [docs/APP.md](docs/APP.md). Player and native modules: [docs/PLAYER.md](docs/PLAYER.md). AI assistant (tools, settings, proxy rule): [docs/AI.md](docs/AI.md). Go server (what changed, switching over, what is not ported): [docs/GO_SERVER.md](docs/GO_SERVER.md); checks: `cd server-go && go vet ./... && go test ./...`, `cd server-go/web && npx vue-tsc --noEmit`.
 
 ## UI rules (short)
 

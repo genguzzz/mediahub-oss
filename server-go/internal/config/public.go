@@ -8,7 +8,7 @@ import (
 
 // InternalURL says why a URL cannot be opened from outside this host (an iPhone, a TV, the Emby web client), or ""
 // when it looks public. A strm holds such a URL: Emby hands it to the client (through go-emby2openlist's 307), so
-// a container name such as http://emby-openlist:5244, localhost or a private address plays nowhere but here.
+// a container name such as http://openlist:5244, localhost or a private address plays nowhere but here.
 func InternalURL(u string) string {
 	p, err := url.Parse(u)
 	if err != nil || p.Hostname() == "" {
