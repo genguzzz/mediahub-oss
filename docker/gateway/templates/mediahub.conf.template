@@ -1,0 +1,33 @@
+# 影库后端：/updates/assets/ 是 OTA 静态文件（与后端共享 /data/updates 卷），其余转给后端。
+resolver 127.0.0.11 valid=30s ipv6=off;
+include /etc/nginx/mediahub/redirect.conf;
+
+server {
+    include /etc/nginx/mediahub/listen-server.conf;
+    server_name ${MEDIAHUB_SERVER_NAME};
+    client_max_body_size 60m;
+    set $mediahub_up ${SERVER_UPSTREAM};
+
+    location /updates/assets/ {
+        alias /srv/updates/;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        gzip on;
+        gzip_types application/javascript application/octet-stream application/json;
+        try_files $uri =404;
+    }
+    # 后端给 AI 运行时用的内部接口，不对外
+    location /internal/ { return 404; }
+    location / {
+        proxy_pass http://$mediahub_up;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        gzip on;
+        gzip_types application/json;
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
+    }
+}

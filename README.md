@@ -21,7 +21,8 @@ iPhone App (Expo) ──HTTPS──► 后端 (Fastify)
 | `app/` | Expo SDK 58 / Expo Router iOS 客户端，原生播放器模块基于 AetherEngine，JS 层改动走 OTA |
 | `server/` | Fastify 后端（Node 22，直接运行 `.ts`），聚合 MoviePilot / Emby / 在线源，托管 OTA 更新 |
 | `plugin/prowlarr115/` | MoviePilot V3 插件：多关键词搜索、选片打分、115 离线、strm 生成、字幕、Emby 刮削确认、AV/里番入库 |
-| `deploy/` | 示例配置：nginx 分流、go-emby2openlist 配置模板、MoviePilot compose |
+| `deploy/` | 示例配置：nginx 分流、go-emby2openlist 配置模板、MoviePilot compose；`deploy/compose/` 整套 docker compose |
+| `docker/` | compose 用到的镜像（后端、MoviePilot+插件、OpenList、ge2o、网关），`.github/workflows/docker.yml` 发布到 GHCR |
 | `scripts/` | `instance.sh`（实例配置）、`release.sh`（打 tag 触发编译）、`publish.sh`（把 IPA 放进软件源）、`ota.sh`（推送 JS 更新）、`update.sh`（跟进上游） |
 | `docs/` | 部署提示词、fork 维护与更新、常见问题 |
 | `.github/workflows/ios.yml` | GitHub Actions 编译未签名 IPA |
@@ -40,6 +41,7 @@ App 的 bundle id、后端地址（含 OTA 地址）是**编译时嵌进 IPA** �
 | 文档 | 内容 |
 |---|---|
 | [`docs/DEPLOY_PROMPT.md`](docs/DEPLOY_PROMPT.md) | 首次部署的提示词模板（按你的环境调整） |
+| [`docs/DOCKER.md`](docs/DOCKER.md) | 单机 docker compose 整套部署（镜像发布在 GHCR） |
 | [`docs/UPSTREAM.md`](docs/UPSTREAM.md) | fork 维护：什么放配置、怎么从上游更新、怎么发自己的版本、怎么定制、怎么给上游提 PR |
 | [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) | gh 登录与权限、写 Secrets、git 身份、提交被拦、CI、解密、ssh、OTA、软件源等常见问题 |
 
