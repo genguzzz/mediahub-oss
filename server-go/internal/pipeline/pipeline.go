@@ -340,12 +340,16 @@ func (p *Pipeline) Submit(ctx context.Context, magnet, dir, title string, meta M
 		}
 		p.Event(h, "select", how, "info")
 		p.Event(h, "submit", "提交到 "+d+tern(title != "", "（"+cut(title, 120)+"）", ""), "info")
-		// MoviePilot's own 「资源下载」 message, which the owner got for every download the plugin took over
+		// MoviePilot's own 「资源下载」 message, which the owner got for every download the plugin took over; a
+		// batch pick (by auto) is left to the batch's one 「📋 批量入库完成」 summary, so a big batch stays under
+		// Telegram's ~20 messages a minute for a group
 		what := Label(d)
 		if k := meta.Str("kind"); k == "av" || k == "hentai" {
 			what = tern(k == "av", "AV ", "里番 ") + first(meta.Str("code"), meta.Str("series"), meta.Str("title"), cut(title, 60))
 		}
-		p.Notify("⬇️ 开始下载 "+what, how+tern(title != "", "："+cut(title, 120), ""))
+		if Meta(pk).Str("by") != "auto" {
+			p.Notify("⬇️ 开始下载 "+what, how+tern(title != "", "："+cut(title, 120), ""))
+		}
 		p.Kick()
 		return h, nil
 	}

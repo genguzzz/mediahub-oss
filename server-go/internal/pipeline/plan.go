@@ -237,7 +237,8 @@ func (p *Pipeline) SubmitFor(ctx context.Context, m *tmdb.Media, season *int, ma
 	return h, dir, err
 }
 
-// SortedOverrides: the overrides as the plugin's /override answered them ("tmdbid/S<season>" → extra).
+// SortedOverrides: every stored override as {tmdbid, season, extra} (strings from the "tmdbid|season" key; season
+// "" when none was given), sorted by that key.
 func (p *Pipeline) SortedOverrides() []map[string]any {
 	all := p.Overrides()
 	keys := make([]string, 0, len(all))

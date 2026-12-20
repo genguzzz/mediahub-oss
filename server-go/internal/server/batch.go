@@ -77,14 +77,40 @@ type autoJob struct {
 	Results  []*workRec `json:"results"`
 }
 
+// autoJobs: job id → *autoJob, kept for the app to read the result; finished jobs older than a day are dropped
+// when the next job starts.
 var autoJobs sync.Map
 
+func pruneAutoJobs(before int64) {
+	autoJobs.Range(func(k, v any) bool {
+		j := v.(*autoJob)
+		j.mu.Lock()
+		old := j.Status == "done" && j.Finished < before
+		j.mu.Unlock()
+		if old {
+			autoJobs.Delete(k)
+		}
+		return true
+	})
+}
+
+// view copies the records under the lock (the workers keep writing them while the answer is encoded); their
+// slices and maps are only ever replaced, never changed in place, so a shallow copy of each record is enough.
 func (j *autoJob) view() map[string]any {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	results := make([]workRec, len(j.Results))
+	for i, r := range j.Results {
+		results[i] = *r
+		results[i].Seasons = make([]*seasonRec, len(r.Seasons))
+		for k, sr := range r.Seasons {
+			c := *sr
+			results[i].Seasons[k] = &c
+		}
+	}
 	return map[string]any{"ok": true, "id": j.ID, "job": j.ID, "status": j.Status, "done": j.Status == "done", "mode": j.Mode,
 		"dry_run": j.DryRun, "replace": j.Replace, "started": j.Started, "finished": j.Finished, "elapsed": j.Elapsed,
-		"current": j.Current, "total": len(j.Results), "results": j.Results}
+		"current": j.Current, "total": len(results), "results": results}
 }
 
 func (s *S) registerBatch(mux *http.ServeMux) {
@@ -127,6 +153,7 @@ func (s *S) registerBatch(mux *http.ServeMux) {
 		for _, it := range items {
 			job.Results = append(job.Results, &workRec{Item: it, Seasons: []*seasonRec{}})
 		}
+		pruneAutoJobs(time.Now().Add(-24 * time.Hour).Unix())
 		autoJobs.Store(job.ID, job)
 		go s.runBatch(job)
 		slog.Info("ingest auto", "mod", "server", "count", len(items), "job", job.ID, "mode", b.Mode, "dry", b.DryRun)
@@ -245,11 +272,13 @@ func (s *S) batchWork(ctx context.Context, job *autoJob, rec *workRec) {
 			seasons = append(seasons, &n)
 		}
 	}
-	// the seasons this run downloads (not complete yet): a multi-season pack covering only those is not marked down
+	// the seasons this run downloads (not complete yet): a multi-season pack covering only those is not marked down;
+	// a season whose Emby state cannot be read is not downloaded (batchSeason reports it)
 	var todo []int
 	if !movie {
 		for _, sn := range seasons {
-			if job.Replace || len(s.have(ctx, m, *sn)) < max(1, len(s.TMDb.Aired(ctx, m.TmdbID, *sn))) {
+			have, err := s.have(ctx, m, *sn)
+			if err == nil && (job.Replace || len(have) < max(1, len(s.TMDb.Aired(ctx, m.TmdbID, *sn)))) {
 				todo = append(todo, *sn)
 			}
 		}
@@ -304,14 +333,15 @@ func (s *S) airing(ctx context.Context, m *tmdb.Media, season int) bool {
 func (s *S) batchSeason(ctx context.Context, job *autoJob, m *tmdb.Media, sn *int, sr *seasonRec, sibs []string, todo []int) {
 	movie := m.Kind() == "movie"
 	set := func(fn func()) { job.mu.Lock(); fn(); job.mu.Unlock() }
+	have, err := s.have(ctx, m, derefInt(sn))
+	if err != nil {
+		set(func() { sr.Action = err.Error() + "，没有下载" })
+		return
+	}
 	var want []int
-	have := map[int]bool{}
 	airing := false
-	if movie {
-		have = s.have(ctx, m, 0)
-	} else {
+	if !movie {
 		want = s.TMDb.Aired(ctx, m.TmdbID, *sn)
-		have = s.have(ctx, m, *sn)
 		airing = s.airing(ctx, m, *sn)
 	}
 	nHave := 0
@@ -325,6 +355,13 @@ func (s *S) batchSeason(ctx context.Context, job *autoJob, m *tmdb.Media, sn *in
 	}
 	set(func() { sr.Aired, sr.Have = len(want), nHave })
 	subscribe := func() string {
+		// any subscription of this season counts, whatever its start (the auto-subscribe helper starts a merged
+		// cour at 13)
+		if sn != nil {
+			if ex := s.Subs.Subscribed(m.TmdbID, *sn); ex != nil {
+				return fmt.Sprintf("已有订阅 #%d", ex.ID)
+			}
+		}
 		if job.DryRun {
 			return "将订阅（在播）"
 		}

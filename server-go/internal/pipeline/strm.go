@@ -208,18 +208,22 @@ func (p *Pipeline) makeStrms(ctx context.Context, d string, meta Meta, scope str
 	delta := 0
 	if off0 > 0 && len(starts) == 0 {
 		// the pack already uses the publisher's absolute numbers (VCB 文豪野犬 S3 is [26]-[37]) that do not start
-		// where TMDb does (25): shift the whole pack to start at off0+1
-		lowest := -1
+		// where TMDb does (25): shift the whole pack to start at off0+1. A single episode cannot tell a shifted
+		// numbering from TMDb's own, so it keeps its number.
+		lowest, numbered := -1, map[int]bool{}
 		for _, v := range vids {
 			if float64(v.Size) < minEp {
 				continue
 			}
 			_, n := split(v.Path)
-			if _, e, ok := epOf(n); ok && (lowest < 0 || e < lowest) {
-				lowest = e
+			if _, e, ok := epOf(n); ok {
+				numbered[e] = true
+				if lowest < 0 || e < lowest {
+					lowest = e
+				}
 			}
 		}
-		if lowest > off0 {
+		if len(numbered) > 1 && lowest > off0 {
 			delta = lowest - (off0 + 1)
 		}
 	}

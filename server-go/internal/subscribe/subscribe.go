@@ -29,7 +29,7 @@ type Deps struct {
 	TMDb   *tmdb.Client
 	Search *search.Engine
 	Pipe   *pipeline.Pipeline
-	Have   func(ctx context.Context, m *tmdb.Media, season int) map[int]bool
+	Have   func(ctx context.Context, m *tmdb.Media, season int) (map[int]bool, error)
 	Every  int // minutes between full searches of every running subscription (0 = off)
 
 	// Feed: the newest releases of every source (Prowlarr indexers' RSS, AnimeTosho), for the RSS check.
@@ -227,29 +227,31 @@ func (m *Manager) Loop(ctx context.Context) {
 	}
 }
 
-// wanted: aired episodes (TMDb numbering) ≥ start that are neither in Emby nor submitted.
-func (m *Manager) wanted(ctx context.Context, s *Sub, md *tmdb.Media) (aired []int, have map[int]bool, want []int) {
+// wanted: aired episodes (TMDb numbering) ≥ start that are neither in Emby nor submitted. An Emby error is
+// returned: without the library every aired episode would look missing.
+func (m *Manager) wanted(ctx context.Context, s *Sub, md *tmdb.Media) (have map[int]bool, want []int, err error) {
 	season := 0
 	if s.Season != nil {
 		season = *s.Season
 	}
 	have = map[int]bool{}
 	if m.d.Have != nil {
-		have = m.d.Have(ctx, md, season)
+		if have, err = m.d.Have(ctx, md, season); err != nil {
+			return nil, nil, err
+		}
 	}
 	if s.Type == "movie" {
 		if len(have) == 0 && !contains(s.Note, 1) {
 			want = []int{1}
 		}
-		return nil, have, want
+		return have, want, nil
 	}
-	aired = m.d.TMDb.Aired(ctx, s.TmdbID, season)
-	for _, e := range aired {
+	for _, e := range m.d.TMDb.Aired(ctx, s.TmdbID, season) {
 		if e >= s.Start && !have[e] && !contains(s.Note, e) {
 			want = append(want, e)
 		}
 	}
-	return aired, have, want
+	return have, want, nil
 }
 
 func contains(xs []int, x int) bool {
@@ -278,7 +280,10 @@ func (m *Manager) SearchNow(ctx context.Context, id int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	aired, have, want := m.wanted(ctx, s, md)
+	_, want, err := m.wanted(ctx, s, md)
+	if err != nil {
+		return 0, err
+	}
 	stamp := time.Now().Format("2006-01-02 15:04:05")
 	defer func() {
 		cur := m.Get(id)
@@ -286,7 +291,11 @@ func (m *Manager) SearchNow(ctx context.Context, id int) (int, error) {
 			return
 		}
 		cur.LastSearch = stamp
-		_, have2, want2 := m.wanted(ctx, cur, md)
+		have2, want2, err := m.wanted(ctx, cur, md)
+		if err != nil {
+			m.saveExisting(cur) // Emby unreadable (logged): the 缺 count and state stay as they were
+			return
+		}
 		n := len(want2)
 		cur.Lack = &n
 		was := cur.State
@@ -322,12 +331,15 @@ func (m *Manager) SearchNow(ctx context.Context, id int) (int, error) {
 			continue
 		}
 		var eps []int
+		courRelative := false
 		if s.Type == "tv" {
 			for _, e := range it.LibEpisodes() {
-				// a subscription starting mid-season (a later cour TMDb merged into one season): releases number
-				// the cour from 1, so an episode below the start is cour-relative (ep_offset shifts the strm too)
+				// a subscription starting mid-season (a later cour TMDb merged into one season): an episode below
+				// the start is cour-relative (ep_offset shifts the strm too); one at or above it is already in
+				// TMDb's numbering and keeps it
 				if s.Start > 1 && e < s.Start && it.EpOffset == 0 && len(it.SeasonStarts) == 0 {
 					e += s.Start - 1
+					courRelative = true
 				}
 				if need[e] {
 					eps = append(eps, e)
@@ -350,7 +362,7 @@ func (m *Manager) SearchNow(ctx context.Context, id int) (int, error) {
 			for k, v := range it.IngestMeta(s.Season, md.MergedSeason()) {
 				extra[k] = v // a 「第N季」 release mapped into TMDb's merged season
 			}
-			if _, ok := extra["ep_offset"]; !ok && s.Start > 1 {
+			if _, ok := extra["ep_offset"]; !ok && s.Start > 1 && (courRelative || len(it.LibEpisodes()) == 0) {
 				extra["ep_offset"] = s.Start - 1
 			}
 		}
@@ -381,8 +393,6 @@ func (m *Manager) SearchNow(ctx context.Context, id int) (int, error) {
 			break
 		}
 	}
-	_ = aired
-	_ = have
 	return n, nil
 }
 
@@ -447,7 +457,11 @@ func (m *Manager) Detail(ctx context.Context, id int) map[string]any {
 		warn = append(warn, "识别失败："+err.Error())
 	} else if s.Type == "tv" {
 		if m.d.Have != nil {
-			have = m.d.Have(ctx, md, season)
+			if h, err := m.d.Have(ctx, md, season); err != nil {
+				warn = append(warn, err.Error())
+			} else {
+				have = h
+			}
 		}
 		aired = m.d.TMDb.Aired(ctx, s.TmdbID, season)
 		tmEps = md.SeasonEpisodes()[season]

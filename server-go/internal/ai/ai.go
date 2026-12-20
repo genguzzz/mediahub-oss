@@ -48,10 +48,11 @@ type Service struct {
 
 	mem *memStore
 
-	mu     sync.Mutex
-	chats  map[int]*Chat
-	runs   map[int]*Run
-	phones map[string]chan PhoneOutcome
+	mu      sync.Mutex
+	chatSeq int // the last chat id handed out (DATA_DIR/ai/chat_seq): a deleted chat's id is never reused
+	chats   map[int]*Chat
+	runs    map[int]*Run
+	phones  map[string]chan PhoneOutcome
 }
 
 // New loads the stored settings, memory and chats. api is the mux the routes are registered on.
@@ -73,7 +74,16 @@ func New(cfg *config.Config, api *http.ServeMux) *Service {
 // answers loopback only (no proxy headers), and nginx refuses /internal/ from outside.
 func (s *Service) Register(mux *http.ServeMux) {
 	j := httpx.JSON
-	mux.Handle(mcpPrefix, s.mcp)
+	mux.Handle(mcpPrefix, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := &statusWriter{ResponseWriter: w, code: http.StatusOK}
+		s.mcp.ServeHTTP(rec, r)
+		if rec.code == http.StatusForbidden {
+			// agentd reached us from outside loopback (or through a proxy): the assistant's tools fail. The
+			// server must share the host's network with agentd (network_mode: host).
+			log().Warn("mcp request refused: not loopback", "remote", r.RemoteAddr,
+				"proxied", r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Real-IP") != "")
+		}
+	}))
 
 	mux.HandleFunc("GET /v1/ai/settings", j(func(w http.ResponseWriter, r *http.Request) (any, error) { return s.status(r.Context()), nil }))
 	mux.HandleFunc("GET /admin/ai/settings", j(func(w http.ResponseWriter, r *http.Request) (any, error) { return s.status(r.Context()), nil }))
@@ -503,4 +513,15 @@ func (s *Service) phone(ctx context.Context, run *Run, typ string, req map[strin
 	delete(s.phones, rid)
 	s.mu.Unlock()
 	return PhoneOutcome{"ok": false, "error": "App 没有回应：要 App 开着（在前台），手机和电视在同一个 Wi-Fi"}
+}
+
+// statusWriter remembers the status the MCP server answered with.
+type statusWriter struct {
+	http.ResponseWriter
+	code int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.code = code
+	w.ResponseWriter.WriteHeader(code)
 }

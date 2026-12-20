@@ -114,32 +114,14 @@ func now() int64 { return time.Now().Unix() }
 func apiNow() float64 { return float64(time.Now().UnixNano()) / 1e9 }
 
 // seasonStarts: meta.season_starts ({"2": 13, …}: where the release group's season k starts in TMDb's merged
-// season) as numbers.
+// season) as numbers. Every writer stores a map[string]any (a JSON object once reloaded).
 func seasonStarts(m Meta) map[int]int {
 	out := map[int]int{}
-	switch v := m["season_starts"].(type) {
-	case map[string]any:
-		for k, x := range v {
-			n, err := strconv.Atoi(k)
-			if err != nil {
-				continue
-			}
-			switch e := x.(type) {
-			case float64:
-				out[n] = int(e)
-			case int:
-				out[n] = e
-			}
-		}
-	case map[string]int:
-		for k, e := range v {
-			if n, err := strconv.Atoi(k); err == nil {
-				out[n] = e
-			}
-		}
-	case map[int]int:
-		for k, e := range v {
-			out[k] = e
+	v, _ := m["season_starts"].(map[string]any)
+	for k := range v {
+		n, err := strconv.Atoi(k)
+		if e, ok := Meta(v).Int(k); err == nil && ok {
+			out[n] = e
 		}
 	}
 	return out

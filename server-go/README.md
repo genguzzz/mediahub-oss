@@ -80,7 +80,7 @@ docker build -t mediahub-go .
 
 `deploy/compose.test.yml` 是一套自带 Emby + OpenList 的隔离测试栈（只绑 127.0.0.1）：`cd deploy && docker compose -p mhgo -f compose.test.yml --env-file test.env up -d --build`，`test.env` 至少要有 `APP_TOKEN`、`ADMIN_TOKEN`、`OPENLIST_PASS`、`EMBY_USER/EMBY_PASS`、`EMBY_API_KEY`。
 
-接入整套部署（`deploy/compose/`）时，用这个镜像替换 `mediahub` 和 `moviepilot` 两个服务（MoviePilot 容器、镜像和 `MP_API_KEY` 都不再需要）；OpenList、Emby、go-emby2openlist、网关、qBittorrent、FlareSolverr 照旧。在同一个 compose 网络里，`*_URL` 可以用服务名（`http://openlist:5244`、`http://emby:8096`、`http://qbittorrent:8080`）；用主机网络（`network_mode: host`）运行时服务名解析不了，每个 `*_URL` 都要写成本机能访问的地址（如 `http://127.0.0.1:5244`）。`FLARESOLVERR_URL` 没有默认值，不填就是未配置（系统状态会提示）。`EMBY_PLAY_URL` 指向 go-emby2openlist，网页端播放就走 302。
+接入整套部署（`deploy/compose/`）时，用这个镜像替换 `mediahub` 和 `moviepilot` 两个服务（MoviePilot 容器、镜像和 `MP_API_KEY` 都不再需要）；OpenList、Emby、go-emby2openlist、网关、qBittorrent、FlareSolverr 照旧。在同一个 compose 网络里，`*_URL` 可以用服务名（`http://openlist:5244`、`http://emby:8096`、`http://qbittorrent:8080`）；用主机网络（`network_mode: host`）运行时服务名解析不了，每个 `*_URL` 都要写成本机能访问的地址（如 `http://127.0.0.1:5244`）。`FLARESOLVERR_URL` 没有默认值，不填就是未配置（系统状态会提示）。`EMBY_PLAY_URL` 指向 go-emby2openlist，网页端播放就走 302。AI 助手要求和 agentd 共用主机网络（正式环境就是 `network_mode: host`）：agentd 经 `http://127.0.0.1:$PORT/internal/mcp/…` 回调工具，这个端点只接受本机回环、不带代理头的请求，被拒的请求会在日志里留一行 `mcp request refused`。
 
 ## 已验证 / 未验证
 

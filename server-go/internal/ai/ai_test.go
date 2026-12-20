@@ -321,6 +321,15 @@ func TestResumeExistingChat(t *testing.T) {
 	if res.StatusCode != 404 {
 		t.Fatalf("unknown chat = %d", res.StatusCode)
 	}
+	// a deleted chat's id is not handed out again, also after a reload
+	r.svc.removeChat(1)
+	if id := find(r.chat(t, `{"message":"新的","effort":"off","webSearch":false}`), "chat")["chatId"]; id != 2.0 {
+		t.Fatalf("new chat after delete = %v", id)
+	}
+	r.svc.removeChat(2)
+	if svc := New(r.svc.cfg, http.NewServeMux()); svc.nextChatID() != 3 {
+		t.Fatal("chat_seq not kept across a reload")
+	}
 }
 
 func TestStop(t *testing.T) {
@@ -466,10 +475,16 @@ func TestAppAPIRefusesDeleteAndSettings(t *testing.T) {
 	d := toolByName("app_api")
 	for _, in := range []string{`{"method":"GET","path":"/v1/ai/chats"}`, `{"method":"GET","path":"/v1/emby/account"}`,
 		`{"method":"POST","path":"/v1/pipeline/abc/delete"}`, `{"method":"DELETE","path":"/v1/subscriptions/3"}`, `{"method":"GET","path":"/v1/../admin"}`,
-		`{"method":"GET","path":"/v1/%61i/chats"}`, `{"method":"POST","path":"/v1/embyadmin/users/1/password"}`, `{"method":"POST","path":"/v1/invites"}`} {
+		`{"method":"GET","path":"/v1/%61i/chats"}`, `{"method":"POST","path":"/v1/embyadmin/users/1/password"}`, `{"method":"POST","path":"/v1/invites"}`,
+		`{"method":"POST","path":"/v1/policy","body":{"reset":true}}`, `{"method":"POST","path":"/v1/overrides","body":{"tmdbid":1}}`,
+		`{"method":"POST","path":"/v1/pipeline/abc/meta","body":{"meta":{"ep_offset":12}}}`, `{"method":"POST","path":"/v1/hentai/import","body":{}}`,
+		`{"method":"POST","path":"/v1/emby/item/12/subtitles/install","body":{"source":"url:http://169.254.169.254/x.ass"}}`} {
 		if out, isErr := tt.runTool(t.Context(), d, json.RawMessage(in)); !isErr {
 			t.Fatalf("%s allowed: %s", in, out)
 		}
+	}
+	if out, isErr := tt.runTool(t.Context(), toolByName("subtitles"), json.RawMessage(`{"action":"install","embyId":"12","source":"url:http://10.0.0.1/a.ass"}`)); !isErr || !strings.Contains(out, "url:") {
+		t.Fatalf("url: install allowed: %s", out)
 	}
 	// a guessed path gets the API list's nearest lines
 	out, isErr := tt.runTool(t.Context(), d, json.RawMessage(`{"method":"GET","path":"/v1/pipeline/tasks/list"}`))

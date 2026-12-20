@@ -157,23 +157,28 @@ func (s *S) withLib(ctx context.Context, items []map[string]any) []map[string]an
 	return items
 }
 
-// have: episodes of a season in Emby (tv), or {1:true} when the movie is there.
-func (s *S) have(ctx context.Context, m *tmdb.Media, season int) map[int]bool {
+// have: episodes of a season in Emby (tv), or {1:true} when the movie is there. An Emby error is logged and
+// returned: an empty map would read as "nothing there" and re-download whole seasons.
+func (s *S) have(ctx context.Context, m *tmdb.Media, season int) (map[int]bool, error) {
 	out := map[int]bool{}
 	if !s.Emby.Configured() || m == nil {
-		return out
+		return out, nil
 	}
 	typ := "Series"
 	if m.Kind() == "movie" {
 		typ = "Movie"
 	}
 	it, err := s.Emby.FindByProvider(ctx, "Tmdb", strconv.Itoa(m.TmdbID), typ)
-	if err != nil || it == nil {
-		return out
+	if err != nil {
+		slog.Warn("emby lookup failed", "mod", "server", "tmdbid", m.TmdbID, "type", typ, "err", err)
+		return nil, fmt.Errorf("未能读取 Emby：%w", err)
+	}
+	if it == nil {
+		return out, nil
 	}
 	if typ == "Movie" {
 		out[1] = true
-		return out
+		return out, nil
 	}
 	var r struct {
 		Items []struct {
@@ -181,8 +186,9 @@ func (s *S) have(ctx context.Context, m *tmdb.Media, season int) map[int]bool {
 			ParentIndexNumber           *int
 		}
 	}
-	if s.Emby.Get(ctx, "/Shows/"+it.ID+"/Episodes", url.Values{"Season": {strconv.Itoa(season)}}, &r) != nil {
-		return out
+	if err := s.Emby.Get(ctx, "/Shows/"+it.ID+"/Episodes", url.Values{"Season": {strconv.Itoa(season)}}, &r); err != nil {
+		slog.Warn("emby episodes failed", "mod", "server", "tmdbid", m.TmdbID, "season", season, "err", err)
+		return nil, fmt.Errorf("未能读取 Emby：%w", err)
 	}
 	for _, e := range r.Items {
 		if e.IndexNumber == nil {
@@ -196,7 +202,7 @@ func (s *S) have(ctx context.Context, m *tmdb.Media, season int) map[int]bool {
 			out[x] = true
 		}
 	}
-	return out
+	return out, nil
 }
 
 // libraryItem: /hub/library/item — {ok, found, id, name, path, lib, added, seasons:{"1":[1,2]}, numbering}.
@@ -901,11 +907,13 @@ var normRx = regexp.MustCompile(`[\s\p{P}\p{S}]+`)
 
 func normT(t string) string { return normRx.ReplaceAllString(strings.ToLower(norm.NFKC.String(t)), "") }
 
-// resolveTMDb: a title (+ year, type) → the TMDb work; exact title wins over rank (cached a week).
+// resolveTMDb: a title (+ year, type) → the TMDb work; exact title wins over rank (cached a week). The lookup is
+// shared with concurrent callers through the cache, so it does not end with the request that started it.
 func (s *S) resolveTMDb(ctx context.Context, title, year, kind string) (*tmdb.Media, error) {
 	if title == "" {
 		return nil, nil
 	}
+	ctx = context.WithoutCancel(ctx)
 	return cache.Remember(fmt.Sprintf("resolve:%s:%s:%s", kind, title, year), 7*24*time.Hour, func() (*tmdb.Media, error) {
 		list, err := s.TMDb.SearchKind(ctx, title, kind, "")
 		if err != nil {

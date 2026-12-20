@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -94,7 +95,8 @@ func TestAutoIngestBatch(t *testing.T) {
 	for time.Now().Before(deadline) && !strings.Contains(strings.Join(w.Messages(), "\n"), "📋 批量入库完成（2 部") {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if all := strings.Join(w.Messages(), "\n"); !strings.Contains(all, "📋 批量入库完成（2 部") || !strings.Contains(all, "S1 已提交 1/1 个下载") {
+	if all := strings.Join(w.Messages(), "\n"); !strings.Contains(all, "📋 批量入库完成（2 部") || !strings.Contains(all, "S1 已提交 1/1 个下载") ||
+		strings.Contains(all, "开始下载") { // a batch pick is in the summary only
 		t.Fatalf("messages %q", w.Messages())
 	}
 }
@@ -118,6 +120,59 @@ func TestAutoIngestDryRunAndSubscribe(t *testing.T) {
 	}
 	if code, _ := call(t, mux, "POST", "/v1/ingest/auto", `{"tmdbid":703,"type":"tv","mode":"bogus"}`); code != 400 {
 		t.Fatalf("bad mode %d", code)
+	}
+}
+
+// An airing season already subscribed from a later start (the auto-subscribe helper's merged cour at 13) is not
+// subscribed a second time from 1.
+func TestAutoIngestKeepsExistingSubscription(t *testing.T) {
+	s, mux, w := flowServer(t)
+	w.AddTV(704, "Cour Show", "Cour Show", ago(140), map[int]int{1: 24})
+	one := 1
+	if _, err := s.Subs.Create(t.Context(), 704, "tv", "Cour Show", "", &one, 13); err != nil {
+		t.Fatal(err)
+	}
+	_, m := call(t, mux, "POST", "/v1/ingest/auto", `{"tmdbid":704,"type":"tv","mode":"subscribe"}`)
+	j := waitJob(t, mux, m["job"].(string))
+	s1 := j["results"].([]any)[0].(map[string]any)["seasons"].([]any)[0].(map[string]any)
+	if !strings.HasPrefix(s1["action"].(string), "已有订阅 #") || len(s.Subs.List()) != 1 {
+		t.Fatalf("action %v; subscriptions %v", s1["action"], s.Subs.List())
+	}
+}
+
+// A new job drops finished jobs older than a day; running and recent ones stay.
+func TestAutoJobsPruned(t *testing.T) {
+	old := time.Now().Add(-25 * time.Hour).Unix()
+	autoJobs.Store("0000aaaa", &autoJob{ID: "0000aaaa", Status: "done", Finished: old})
+	autoJobs.Store("0000bbbb", &autoJob{ID: "0000bbbb", Status: "running", Started: old})
+	autoJobs.Store("0000cccc", &autoJob{ID: "0000cccc", Status: "done", Finished: time.Now().Unix()})
+	t.Cleanup(func() {
+		for _, k := range []string{"0000aaaa", "0000bbbb", "0000cccc"} {
+			autoJobs.Delete(k)
+		}
+	})
+	pruneAutoJobs(time.Now().Add(-24 * time.Hour).Unix())
+	for k, want := range map[string]bool{"0000aaaa": false, "0000bbbb": true, "0000cccc": true} {
+		if _, ok := autoJobs.Load(k); ok != want {
+			t.Errorf("%s kept=%v", k, ok)
+		}
+	}
+}
+
+// Emby failing: the season is reported as unreadable and nothing is downloaded (an empty library would mean
+// re-downloading the whole season).
+func TestAutoIngestEmbyError(t *testing.T) {
+	s, mux, w := flowServer(t)
+	down := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) { rw.WriteHeader(500) }))
+	t.Cleanup(down.Close)
+	s.Emby = emby.New(down.URL, "key", "", "", s.Cfg.EmbyLibRoot)
+	w.AddTV(705, "Emby Down", "Emby Down", ago(400), map[int]int{1: 4})
+	w.AddRelease(testfake.Release{Title: "Emby.Down.S01.1080p.WEB-DL.H265-GRP", Hash: strings.Repeat("c", 40), Size: 8e9})
+	_, m := call(t, mux, "POST", "/v1/ingest/auto", `{"tmdbid":705,"type":"tv"}`)
+	j := waitJob(t, mux, m["job"].(string))
+	s1 := j["results"].([]any)[0].(map[string]any)["seasons"].([]any)[0].(map[string]any)
+	if !strings.HasPrefix(s1["action"].(string), "未能读取 Emby") || s.Pipe.Get(strings.Repeat("c", 40)) != nil {
+		t.Fatalf("action %v", s1["action"])
 	}
 }
 
