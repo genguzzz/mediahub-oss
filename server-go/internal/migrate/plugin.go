@@ -82,6 +82,14 @@ func tasks(st *store.Store, d *Dump, r *Report) error {
 			r.Skipped = append(r.Skipped, fmt.Sprintf("任务 %s：%v", h, err))
 			continue
 		}
+		if t.Status == "scraping" && t.Meta.Str("kind") == "av" {
+			// the plugin had a status for 「MDC is scraping」; here that is a done AV task with meta.mdc
+			t.Status = "done"
+			if t.Meta == nil {
+				t.Meta = pipeline.Meta{}
+			}
+			t.Meta["mdc"] = "scraping"
+		}
 		if err := st.Put("tasks", strings.ToLower(h), &t); err != nil {
 			return err
 		}

@@ -29,7 +29,8 @@ type Step struct {
 var stepEvents = map[string][]string{"select": {"select"}, "submit": {"submit"}, "download": {"offline", "buffer"},
 	"strm": {"strm", "subs"}, "scrape": {"emby"}, "finish": {"manual"}}
 
-var pickBy = map[string]string{"subscription": "订阅更新", "auto": "自动入库", "manual": "手动入库", "reselect": "手动换资源"}
+var pickBy = map[string]string{"subscription": "订阅更新", "auto": "自动入库", "manual": "手动入库", "reselect": "手动换资源",
+	"rss": "RSS 追更", "catalog": "追更目录"}
 
 func ptr(v int64) *int64 {
 	if v == 0 {
