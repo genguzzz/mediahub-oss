@@ -57,6 +57,8 @@ func (f *fakeAgentd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	line(map[string]any{"type": "agentd_turn", "id": "turn-1"})
 	line(map[string]any{"type": "system", "subtype": "init", "session_id": session})
+	// the SDK's own messages carry fields agentd_error also uses, with other types (a string status here)
+	line(map[string]any{"type": "system", "subtype": "status", "status": "requesting", "session_id": session})
 	prompt, _ := req["prompt"].(string)
 	if strings.Contains(prompt, "STOP") {
 		ev := func(e map[string]any) {
@@ -112,6 +114,7 @@ func (f *fakeAgentd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ev(map[string]any{"type": "content_block_stop", "index": 0})
 	line(map[string]any{"type": "result", "subtype": "success", "is_error": false, "session_id": session, "total_cost_usd": 0.0123,
 		"usage": map[string]any{"input_tokens": 100, "output_tokens": 50, "cache_creation_input_tokens": 10, "cache_read_input_tokens": 1000}})
+	line(map[string]any{"type": "system", "subtype": "task_notification", "status": "completed", "session_id": session})
 	line(map[string]any{"type": "agentd_end"})
 }
 
