@@ -208,7 +208,20 @@ func SeriesNames(raw string) (string, []string) {
 	// brackets itself: 「あの女（ひと）と」)
 	if a, b, _, ok := loc(`[(（]\s*(?=[^()（）]*[぀-ヿ㐀-鿿])`, t); ok &&
 		policy.Match(kanaKanji, runes(t, b, -1)) && !policy.Match(kanaKanji, runes(t, 0, a)) {
-		jp := policy.Replace(`\s*\[[^\]]*\]\s*`, runes(t, b, -1), " ")
+		// the Japanese name ends at its closing bracket: a trailing 「 - English Softsubs」 is not part of it
+		end, depth := -1, 0
+		for i, r := range []rune(t)[b:] {
+			if r == '(' || r == '（' {
+				depth++
+			} else if r == ')' || r == '）' {
+				if depth == 0 {
+					end = b + i
+					break
+				}
+				depth--
+			}
+		}
+		jp := policy.Replace(`\s*\[[^\]]*\]\s*`, runes(t, b, end), " ")
 		jp = strings.TrimSpace(policy.Replace(`[)）\s]+$`, jp, ""))
 		t = strings.TrimSpace(runes(t, 0, a))
 		if jp != "" {

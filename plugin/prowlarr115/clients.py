@@ -229,15 +229,22 @@ class Cloud115:
                       {"url": link, "wp_path_id": cid, **self._sign()})
         return bool(r.get("state") or r.get("errcode") == 10008), r.get("error_msg") or ""
 
-    def tasks(self, pages: int = 3) -> Dict[str, dict]:
-        """离线任务 {info_hash: task}（status: 0/1 进行中，2 完成，-1 失败）。"""
+    def tasks(self, pages: int = 3, want: Optional[set] = None, max_pages: int = 30) -> Dict[str, dict]:
+        """离线任务 {info_hash: task}（status: 0/1 进行中，2 完成，-1 失败）。
+        want：要找的 hash；前 pages 页没找全就继续往后翻（最多 max_pages 页）。115 对已有的 hash 再提交只回
+        「任务已存在」，任务还在原来的位置（按添加时间排），重新入库的老资源常在第 3 页以后（2026-12-20）。"""
         sign, out = self._sign(), {}
-        for page in range(1, pages + 1):
+        want = {h.lower() for h in want or ()}
+        page = 1
+        while True:
             r = self._req("https://115.com/web/lixian/?ct=lixian&ac=task_lists", {"page": page, **sign})
             for t in r.get("tasks") or []:
                 out[(t.get("info_hash") or "").lower()] = t
-            if page >= int(r.get("page_count") or 1):
+            if page >= int(r.get("page_count") or 1) or page >= max_pages:
                 break
+            if page >= pages and not (want - out.keys()):
+                break
+            page += 1
         return out
 
     def task_del(self, info_hash: str) -> None:

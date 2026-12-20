@@ -144,7 +144,17 @@ def series_names(raw: str) -> Tuple[str, List[str]]:
     # 「罗马音 (日文名…)」：从第一个日文字符所在的括号起，后面整段是日文名（里面还可能套括号：「あの女（ひと）と」）
     m = re.search(r"[(（]\s*(?=[^()（）]*[\u3040-\u30ff\u3400-\u9fff])", t)
     if m and _KANA_KANJI.search(t[m.end():]) and not _KANA_KANJI.search(t[:m.start()]):
-        jp = re.sub(r"\s*\[[^\]]*\]\s*", " ", t[m.end():])
+        # 日文名到配对的右括号为止：后面的「 - English Softsubs」不是名字（带上它 Bangumi 比不上，2026-12-20）
+        depth, end = 0, len(t)
+        for i in range(m.end(), len(t)):
+            if t[i] in "(（":
+                depth += 1
+            elif t[i] in ")）":
+                if depth == 0:
+                    end = i
+                    break
+                depth -= 1
+        jp = re.sub(r"\s*\[[^\]]*\]\s*", " ", t[m.end():end])
         jp = re.sub(r"[)）\s]+$", "", jp).strip()
         t = t[:m.start()].strip()
         alts = [jp] if jp else []
@@ -937,12 +947,18 @@ class Adult:
                 by[bid] = k
         return n
 
-    def ensure_lib(self, entry: dict, *titles: str) -> str:
-        """确定库目录；Bangumi 查不到的每天重试，查到后把已有 strm 搬进新目录（旧目录挪到 .hentai-relib-backup）。"""
-        if entry.get("bgm") or (entry.get("lib") and now() - entry.get("bgm_tried", 0) < BGM_RETRY):
+    def ensure_lib(self, entry: dict, *titles: str, force: bool = False) -> str:
+        """确定库目录；Bangumi 查不到的每天重试（force = 用户手动入库，立即重试），查到后把已有 strm 搬进新目录
+        （旧目录挪到 .hentai-relib-backup）。发布标题里的日文名记在条目里：生成 strm 时只拿得到系列名（罗马音），
+        Bangumi 不收罗马音，没有日文名就永远认不出来（2026-12-20 真面目なキミにハマるカラダ）。"""
+        names = entry.setdefault("names", [])
+        for t in titles:
+            if t and _KANA_KANJI.search(t) and t not in names:
+                names.append(t)
+        if entry.get("bgm") or (not force and entry.get("lib") and now() - entry.get("bgm_tried", 0) < BGM_RETRY):
             return entry.setdefault("lib", entry["folder"])
         entry["bgm_tried"] = now()
-        bgm = self.bgm_identify(*titles)
+        bgm = self.bgm_identify(*dict.fromkeys(list(names) + list(titles)))
         new = self.lib_name(bgm, entry.get("lib") or entry["folder"])
         old = entry.get("lib")
         if bgm:
@@ -1360,7 +1376,7 @@ class Adult:
             key = next((k for k in downloaded if norm(k) == norm(series)), series)
             entry = self.new_entry(downloaded, key, series, *alts)
             key = self._key_of(downloaded, entry)
-            lib = self.ensure_lib(entry, *alts, series)
+            lib = self.ensure_lib(entry, *alts, series, force=True)
             ep = ep or file_ep(title) or rep or 1
             ok, err = self.submit("hentai", f"{self.remote_h}/{entry['folder']}/Season {entry['season']}", link, title,
                                   title=lib, series=key, ep=ep)

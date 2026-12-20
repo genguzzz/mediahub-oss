@@ -624,7 +624,11 @@ func (p *Pipeline) Run(ctx context.Context) {
 	var tl map[string]clients.OfflineTask
 	if len(pending) > 0 {
 		var err error
-		if tl, err = p.Offline(ctx, 2, true); err != nil {
+		want := make([]string, 0, len(pending))
+		for h := range pending {
+			want = append(want, h)
+		}
+		if tl, err = p.Offline(ctx, 2, true, want...); err != nil {
 			slog.Warn("读取 115 离线列表失败，本轮跳过 115 进度", "mod", "pipeline", "err", err)
 			pending = map[string]*Task{}
 		}
@@ -678,14 +682,22 @@ func (p *Pipeline) Run(ctx context.Context) {
 	}
 }
 
-// Offline: the 115 offline list (cached 10 s).
-func (p *Pipeline) Offline(ctx context.Context, pages int, cached bool) (map[string]clients.OfflineTask, error) {
+// Offline: the 115 offline list (cached 10 s), read deep enough to hold every wanted hash that 115 has.
+func (p *Pipeline) Offline(ctx context.Context, pages int, cached bool, want ...string) (map[string]clients.OfflineTask, error) {
 	p.c115.Lock()
 	defer p.c115.Unlock()
 	if cached && time.Since(p.c115.at) < 10*time.Second && p.c115.data != nil {
-		return p.c115.data, nil
+		hit := true
+		for _, h := range want {
+			if _, ok := p.c115.data[h]; !ok {
+				hit = false
+			}
+		}
+		if hit {
+			return p.c115.data, nil
+		}
 	}
-	data, err := p.d.C115.Tasks(ctx, pages)
+	data, err := p.d.C115.Tasks(ctx, pages, want...)
 	if err != nil {
 		return nil, err
 	}

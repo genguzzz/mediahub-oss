@@ -385,7 +385,7 @@ func (p *Pipeline) Files(ctx context.Context, h string) map[string]any {
 				"rate": q["dlspeed"], "eta": q["eta"]}
 		}
 	case t.Status == "downloading":
-		tl, err := p.Offline(ctx, 2, true)
+		tl, err := p.Offline(ctx, 2, true, h)
 		if err != nil {
 			out["note"] = "读取 115 离线列表失败：" + err.Error()
 			break

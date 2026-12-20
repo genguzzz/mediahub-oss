@@ -489,14 +489,27 @@ type OfflineTask struct {
 	Path        string  `json:"wp_path_id"`
 }
 
-// Tasks returns {info_hash: task} over the first pages.
-func (c *Cloud115) Tasks(ctx context.Context, pages int) (map[string]OfflineTask, error) {
+// tasksMaxPages caps how far Tasks pages looking for wanted hashes.
+const tasksMaxPages = 30
+
+// Tasks returns {info_hash: task} over the first pages, and further while a wanted hash is still missing. 115 answers
+// a hash it already has with 「任务已存在」 and leaves the task where it was first added (the list runs newest
+// first), so a re-submitted old release can sit well past the first pages.
+func (c *Cloud115) Tasks(ctx context.Context, pages int, want ...string) (map[string]OfflineTask, error) {
 	s, err := c.sign(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]OfflineTask{}
-	for page := 1; page <= pages; page++ {
+	missing := func() bool {
+		for _, h := range want {
+			if _, ok := out[strings.ToLower(h)]; !ok {
+				return true
+			}
+		}
+		return false
+	}
+	for page := 1; page <= tasksMaxPages && (page <= pages || missing()); page++ {
 		f := url.Values{}
 		for k, v := range s {
 			f[k] = v

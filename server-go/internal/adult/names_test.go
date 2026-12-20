@@ -83,3 +83,14 @@ func TestRejected(t *testing.T) {
 		t.Error("minors are rejected everywhere")
 	}
 }
+
+// The Japanese name ends at its closing bracket (「… - English Softsubs」 after it kept Bangumi from matching).
+func TestSeriesNamesJapaneseNameEndsAtItsBracket(t *testing.T) {
+	s, alts := SeriesNames("[Emotion] Majime na Kimi ni Hamaru Karada The Animation (真面目なキミにハマるカラダ THE ANIMATION) - English Softsubs")
+	if s != "Majime na Kimi ni Hamaru Karada The Animation" || !reflect.DeepEqual(alts, []string{"真面目なキミにハマるカラダ THE ANIMATION"}) {
+		t.Errorf("SeriesNames → %q %q", s, alts)
+	}
+	if _, alts := SeriesNames("Akogare no Ano Hito to (憧れのあの女（ひと）と) [DVDRip]"); !reflect.DeepEqual(alts, []string{"憧れのあの女（ひと）と"}) {
+		t.Errorf("nested → %q", alts)
+	}
+}

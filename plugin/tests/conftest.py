@@ -117,7 +117,8 @@ class Fake115:
         self.deleted = []
         self.fail_list = False
 
-    def tasks(self, pages=2):
+    def tasks(self, pages=2, want=None):
+        self.wanted = set(want or ())
         if self.fail_list:
             raise pl.ClientError("115 无响应")
         return copy.deepcopy(self.list_)

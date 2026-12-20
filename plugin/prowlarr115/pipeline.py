@@ -927,7 +927,7 @@ class Pipeline:
         # The 115 list failing (the NAS tunnel stalls now and then) must not hold back the rest of the round:
         # downloaded / buffered tasks only need OpenList and Emby. Their 115 progress waits for the next round.
         try:
-            tl = self.c115.tasks() if pending else {}
+            tl = self.c115.tasks(want=set(pending)) if pending else {}
         except Exception as e:  # noqa: BLE001
             self.log(f"读取 115 离线列表失败，本轮跳过 115 进度：{e}")
             tl, pending = {}, {}

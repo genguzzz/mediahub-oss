@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -63,6 +64,7 @@ type Series struct {
 	Episodes map[string]epRec `json:"episodes"`
 	Added    int64            `json:"added"`
 	BgmTried int64            `json:"bgm_tried,omitempty"`
+	Names    []string         `json:"names,omitempty"` // Japanese names from release titles: the strm step only has the romaji series name
 }
 
 // CatalogEntry: a followed series (Japanese title best; a Chinese one works).
@@ -528,17 +530,24 @@ func (h *Hentai) entry(ctx context.Context, all map[string]*Series, key string, 
 	return key, s
 }
 
-// ensureLib: the library folder; an unidentified series is searched again once a day, and once found its strm move
-// to the new folder (the old one goes to .hentai-relib-backup).
-func (h *Hentai) ensureLib(ctx context.Context, s *Series, titles ...string) string {
+// ensureLib: the library folder; an unidentified series is searched again once a day (force = a manual submit,
+// search now), and once found its strm move to the new folder (the old one goes to .hentai-relib-backup).
+// Japanese names seen in release titles are kept on the series: Bangumi has no romaji names, and later calls
+// (the strm step) only know the romaji series name.
+func (h *Hentai) ensureLib(ctx context.Context, s *Series, force bool, titles ...string) string {
 	if s.Lib == "" {
 		s.Lib = s.Folder
 	}
-	if s.Bgm != nil || time.Now().Unix()-s.BgmTried < bgmRetry {
+	for _, t := range titles {
+		if t != "" && policy.Match(kanaKanji, t) && !slices.Contains(s.Names, t) {
+			s.Names = append(s.Names, t)
+		}
+	}
+	if s.Bgm != nil || (!force && time.Now().Unix()-s.BgmTried < bgmRetry) {
 		return s.Lib
 	}
 	s.BgmTried = time.Now().Unix()
-	b := h.Identify(ctx, titles...)
+	b := h.Identify(ctx, append(append([]string(nil), s.Names...), titles...)...)
 	if b == nil {
 		return s.Lib
 	}
@@ -639,7 +648,7 @@ func (h *Hentai) Finish(ctx context.Context, hash string, t *pipeline.Task, vids
 	defer h.mu.Unlock()
 	all := h.all()
 	key, s := h.entry(ctx, all, series, series)
-	lib := h.ensureLib(ctx, s, series)
+	lib := h.ensureLib(ctx, s, false, series)
 	h.save(key, s)
 	if s.Bgm == nil {
 		// a folder named after the release would be guessed by name in Emby: wait for an identification instead
@@ -853,7 +862,7 @@ func (h *Hentai) Submit(ctx context.Context, link, title string, ep int) map[str
 	h.mu.Lock()
 	all := h.all()
 	key, s := h.entry(ctx, all, series, append([]string{series}, alts...)...)
-	lib := h.ensureLib(ctx, s, append(alts, series)...)
+	lib := h.ensureLib(ctx, s, true, append(alts, series)...)
 	h.save(key, s)
 	h.mu.Unlock()
 	if ep == 0 {
@@ -1024,7 +1033,7 @@ func (h *Hentai) RSS(ctx context.Context, force bool) (int, error) {
 			continue
 		}
 		key, s := h.entry(ctx, all, series, append([]string{series}, alts...)...)
-		lib := h.ensureLib(ctx, s, append(alts, series)...)
+		lib := h.ensureLib(ctx, s, false, append(alts, series)...)
 		if _, ok := s.Episodes[strconv.Itoa(ep)]; ok || h.existing(ctx, lib)[ep] {
 			h.save(key, s)
 			continue
@@ -1173,7 +1182,7 @@ func (h *Hentai) Search(ctx context.Context, force bool, only []string) ([]strin
 		if s == nil {
 			k, s = h.entry(ctx, all, key, g.jp, g.cn)
 		}
-		lib := h.ensureLib(ctx, s, g.jp, g.cn)
+		lib := h.ensureLib(ctx, s, false, g.jp, g.cn)
 		h.save(k, s)
 		h.mu.Unlock()
 		have := h.existing(ctx, lib)

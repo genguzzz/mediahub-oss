@@ -27,8 +27,8 @@ One task per torrent hash for every kind (`meta.kind`: media / av / hentai). Six
 |---|---|---|
 | 搜索选片 | `meta.pick`: who picked it (subscription / auto / manual / reselect / rss / catalog), policy score and reasons, candidate count | MP download event, batch, app |
 | 提交 | magnet (trackers kept / added by `with_trackers`) → 115 offline into the canonical folder | `Pipeline.submit` |
-| 115 离线 / NAS 缓冲 | 115 progress; 30 min at 0% → `stalled` + notification (app: 改用 NAS 缓冲 / 换一个资源); 6 h → NAS buffer; dead / too-big → blacklist | tracking loop (115 cannot notify) |
-| 生成 strm | media: TMDb folder `名 (年) [tmdbid=N]/Season N`; 里番: `<Bangumi 名> [bangumiid=N]`; AV: `<code>.strm` in the MDC inbox | `Pipeline._finish_one` → `Adult.finish` |
+| 115 离线 / NAS 缓冲 | 115 progress; 30 min at 0% → `stalled` + notification (app: 改用 NAS 缓冲 / 换一个资源); 6 h → NAS buffer; dead / too-big → blacklist. The offline list is read past its first pages until every downloading hash is found: 115 answers a hash it already has with 「任务已存在」 and keeps the old entry where it was first added | tracking loop (115 cannot notify) |
+| 生成 strm | media: TMDb folder `名 (年) [tmdbid=N]/Season N`; 里番: `<Bangumi 名> [bangumiid=N]` (Bangumi has no romaji names: the Japanese name from the release title is kept on the series as `names`; a manual submit retries identification at once, otherwise once a day); AV: `<code>.strm` in the MDC inbox | `Pipeline._finish_one` → `Adult.finish` |
 | 刮削 | Emby is nudged (refresh the existing item, or announce the new folder); confirmation arrives through Emby push; AV waits for MDC's task result | Emby `LibraryChanged` → server → `/hub/emby/changed`; MDC polled while it has work |
 | 完成 | `emby` timestamp; 3 h without confirmation → marked failed and listed in the health check | |
 
