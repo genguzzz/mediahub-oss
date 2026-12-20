@@ -110,6 +110,41 @@ func (m Meta) Map(k string) map[string]any {
 
 func now() int64 { return time.Now().Unix() }
 
+// apiNow: the api_ts stamp of an API change (a round that read the task earlier does not overwrite it).
+func apiNow() float64 { return float64(time.Now().UnixNano()) / 1e9 }
+
+// seasonStarts: meta.season_starts ({"2": 13, …}: where the release group's season k starts in TMDb's merged
+// season) as numbers.
+func seasonStarts(m Meta) map[int]int {
+	out := map[int]int{}
+	switch v := m["season_starts"].(type) {
+	case map[string]any:
+		for k, x := range v {
+			n, err := strconv.Atoi(k)
+			if err != nil {
+				continue
+			}
+			switch e := x.(type) {
+			case float64:
+				out[n] = int(e)
+			case int:
+				out[n] = e
+			}
+		}
+	case map[string]int:
+		for k, e := range v {
+			if n, err := strconv.Atoi(k); err == nil {
+				out[n] = e
+			}
+		}
+	case map[int]int:
+		for k, e := range v {
+			out[k] = e
+		}
+	}
+	return out
+}
+
 const (
 	minMovie     = 300e6
 	minEpisode   = 50e6

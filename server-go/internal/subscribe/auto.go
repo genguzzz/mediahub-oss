@@ -166,6 +166,7 @@ func (m *Manager) AutoRun(ctx context.Context) *AutoResult {
 		}
 	}
 	slog.Info("auto subscribe run", "mod", "subscribe", "seen", res.Seen, "added", len(res.Added), "skipped", len(res.Skipped), "existing", res.Existing)
+	m.notifyAuto(res)
 	// First searches one after another (a dozen parallel smart searches would hit every indexer at once).
 	for _, id := range added {
 		if n, err := m.SearchNow(ctx, id); err != nil {
@@ -175,6 +176,33 @@ func (m *Manager) AutoRun(ctx context.Context) *AutoResult {
 		}
 	}
 	return res
+}
+
+// notifyAuto tells the owner what the helper added and why it skipped a work (the plugin's guard posted 「🛑 已拦截…」
+// when it deleted what MoviePilot's helper had added). A work skipped for the same reason as before is not
+// reported again, so the daily run does not repeat itself; ended subscriptions stay silent, as in the plugin.
+func (m *Manager) notifyAuto(res *AutoResult) {
+	var lines []string
+	for _, a := range res.Added {
+		lines = append(lines, fmt.Sprintf("• 已订阅 %v 第 %v 季（从第 %v 集）", a["name"], a["season"], a["start"]))
+	}
+	for _, s := range res.Skipped {
+		why, _ := s["why"].(string)
+		if strings.Contains(why, "不再自动加回来") {
+			continue
+		}
+		key := fmt.Sprintf("%v", s["bangumiId"])
+		var seen string
+		if m.d.St.Get("auto_sub_skipped", key, &seen) == nil && seen == why {
+			continue
+		}
+		_ = m.d.St.Put("auto_sub_skipped", key, why)
+		lines = append(lines, fmt.Sprintf("• 跳过 %v：%s", s["name"], why))
+	}
+	if len(lines) == 0 {
+		return
+	}
+	m.d.Pipe.Notify(fmt.Sprintf("🆕 自动订阅新番（新增 %d 部）", len(res.Added)), strings.Join(lines, "\n"))
 }
 
 func (m *Manager) maxTotal() int {

@@ -5,8 +5,11 @@ package server
 
 import (
 	"context"
-	"github.com/genguzzz/mediahub-oss/server-go/internal/adult"
+	"log/slog"
 	"net/http"
+
+	"github.com/genguzzz/mediahub-oss/server-go/internal/adult"
+	"github.com/genguzzz/mediahub-oss/server-go/internal/autosubs"
 
 	"github.com/genguzzz/mediahub-oss/server-go/internal/catalog"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/clients"
@@ -15,6 +18,7 @@ import (
 	"github.com/genguzzz/mediahub-oss/server-go/internal/httpx"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/images"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/indexer"
+	"github.com/genguzzz/mediahub-oss/server-go/internal/notify"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/pipeline"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/policy"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/search"
@@ -42,6 +46,7 @@ type S struct {
 	Online *subsearch.Client // online subtitles (迅雷, 射手网, sub_share)
 	AV     *adult.AV
 	Hentai *adult.Hentai
+	Notify *notify.Notifier // the owner's Telegram channel (NOTIFY_TELEGRAM_*); nil-safe
 }
 
 // Policy: the selection policy (settings.policy merged over the default; POLICY env as the base).
@@ -64,7 +69,15 @@ func Register(ctx context.Context, mux *http.ServeMux, cfg *config.Config, st *s
 	indexer.SetProxy(cfg.IndexProxy)
 	s.Online = subsearch.New(cfg.AssrtToken)
 	s.Search = search.New(search.Deps{Prowlarr: s.Prow, TMDb: s.TMDb, Policy: s.Policy, Have: s.have})
-	s.Pipe = pipeline.New(pipeline.Deps{Cfg: cfg, St: st, Emby: em, OL: s.OL, C115: s.C115, QB: s.QB, Policy: s.Policy})
+	s.Notify = notify.New(cfg.NotifyTelegramToken, cfg.NotifyTelegramChat, cfg.NotifyProxy)
+	if !s.Notify.Configured() {
+		slog.Warn("notifications off: set NOTIFY_TELEGRAM_TOKEN and NOTIFY_TELEGRAM_CHAT to get 入库 / 失败 / 待识别 messages", "mod", "notify")
+	}
+	s.Pipe = pipeline.New(pipeline.Deps{Cfg: cfg, St: st, Emby: em, OL: s.OL, C115: s.C115, QB: s.QB, Policy: s.Policy, Notify: s.Notify})
+	if cfg.AutoSubs {
+		as := autosubs.New(ctx, autosubs.Deps{OL: s.OL, Subs: s.Online, Pipe: s.Pipe, Root: cfg.MediaRoot})
+		s.Pipe.OnStrm(as.Queue)
+	}
 	s.AV = adult.NewAV(s.Pipe, s.OL, s.C115, em, cfg.MDCURL)
 	s.Hentai = adult.NewHentai(s.Pipe, s.OL, em, st, cfg.BangumiToken, cfg.FlareSolverrURL, cfg.Proxy115, cfg.CacheDir, cfg.HentaiAuto)
 	s.Subs = subscribe.New(subscribe.Deps{St: st, TMDb: s.TMDb, Search: s.Search, Pipe: s.Pipe, Have: s.have, Every: cfg.SubscribeEvery,
@@ -81,11 +94,13 @@ func Register(ctx context.Context, mux *http.ServeMux, cfg *config.Config, st *s
 	s.registerMedia(mux)
 	s.registerSearch(mux)
 	s.registerPipeline(mux)
+	s.registerBatch(mux)
 	s.registerSubs(mux)
 	s.registerEmby(mux)
 	s.registerHome(mux)
 	s.registerDownloaders(mux)
 	s.registerMisc(mux)
+	s.registerMaint(mux)
 	s.registerOverview(mux)
 
 	go s.Pipe.Loop(ctx)

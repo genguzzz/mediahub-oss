@@ -22,6 +22,7 @@ import (
 	"github.com/genguzzz/mediahub-oss/server-go/internal/config"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/emby"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/indexer"
+	"github.com/genguzzz/mediahub-oss/server-go/internal/notify"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/policy"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/store"
 )
@@ -36,6 +37,8 @@ type Deps struct {
 	C115   *clients.Cloud115
 	QB     *clients.QBit
 	Policy func() *policy.Policy
+	// Notify: the owner's notification channel (nil = log only); the same events the plugin posted.
+	Notify *notify.Notifier
 	// OnFail / OnOK: a task failed for good (blacklisted already) / ingested; the subscription manager hooks in.
 	OnFail func(h string, t *Task, reason string)
 }
@@ -54,6 +57,7 @@ type Kind interface {
 
 type Pipeline struct {
 	kinds    map[string]Kind
+	subs     func(h string, t *Task, made []string) // after strm were made (自动补字幕); nil = off
 	rounds   []func(ctx context.Context)
 	d        Deps
 	root     string
@@ -86,6 +90,9 @@ func (p *Pipeline) SetKind(kind string, k Kind) {
 
 // OnRound: fn runs after every pipeline round that had work (AV: hand new strm to MDC, read MDC's results).
 func (p *Pipeline) OnRound(fn func(ctx context.Context)) { p.rounds = append(p.rounds, fn) }
+
+// OnStrm: fn runs after a 影视 task's strm were written (it must not block: the auto-subtitle step queues work).
+func (p *Pipeline) OnStrm(fn func(h string, t *Task, made []string)) { p.subs = fn }
 
 func (p *Pipeline) SetOnFail(fn func(h string, t *Task, reason string)) { p.d.OnFail = fn }
 
@@ -162,6 +169,12 @@ func (p *Pipeline) Event(h, step, msg, level string) {
 	}
 	slog.Log(context.Background(), lv, msg, "mod", "pipeline", "hash", short(h), "step", step)
 }
+
+// Notify posts a notification to the owner (the plugin's self.notify through MoviePilot's channel).
+func (p *Pipeline) Notify(title, text string) { p.d.Notify.Send(title, text) }
+
+// SetNotifier sets the notification channel (the server wires it once).
+func (p *Pipeline) SetNotifier(n *notify.Notifier) { p.d.Notify = n }
 
 func short(h string) string {
 	if len(h) > 8 {
@@ -327,6 +340,12 @@ func (p *Pipeline) Submit(ctx context.Context, magnet, dir, title string, meta M
 		}
 		p.Event(h, "select", how, "info")
 		p.Event(h, "submit", "提交到 "+d+tern(title != "", "（"+cut(title, 120)+"）", ""), "info")
+		// MoviePilot's own 「资源下载」 message, which the owner got for every download the plugin took over
+		what := Label(d)
+		if k := meta.Str("kind"); k == "av" || k == "hentai" {
+			what = tern(k == "av", "AV ", "里番 ") + first(meta.Str("code"), meta.Str("series"), meta.Str("title"), cut(title, 60))
+		}
+		p.Notify("⬇️ 开始下载 "+what, how+tern(title != "", "："+cut(title, 120), ""))
 		p.Kick()
 		return h, nil
 	}
@@ -368,6 +387,7 @@ func (p *Pipeline) bufferStart(ctx context.Context, h string, t *Task, reason st
 	t.Status = "buffer"
 	t.Buffer = &Buffer{Since: now(), Reason: reason, Uploaded: prev, Uploading: map[string]int64{}}
 	p.Event(h, "buffer", "改用 NAS 缓冲："+reason, "warn")
+	p.Notify("⚠️ "+Label(t.Dir), reason+"，改用 NAS 缓冲下载（下完一个文件传一个到 115）")
 	return nil
 }
 
@@ -448,12 +468,14 @@ func (p *Pipeline) bufferOne(ctx context.Context, h string, t *Task, q *qbTorren
 		_, _ = p.d.QB.Post(ctx, "/api/v2/torrents/delete", del)
 		p.failed(h, t, "too-big", fmt.Sprintf("种子 %.1fG 超过 NAS 缓冲上限", size/1e9))
 		p.Event(h, "buffer", fmt.Sprintf("NAS 缓冲上限 %.0fG，种子 %.1fG 太大，已放弃", p.bufferMax()/1e9, size/1e9), "error")
+		p.Notify("❌ "+Label(t.Dir), fmt.Sprintf("NAS 缓冲上限 %.0fG，种子 %.1fG 太大，已放弃", p.bufferMax()/1e9, size/1e9))
 		return false, inflight
 	}
 	if q.Progress == 0 && now()-b.Since > deadAfter {
 		_, _ = p.d.QB.Post(ctx, "/api/v2/torrents/delete", del)
 		p.failed(h, t, "dead", "115 和 NAS 缓冲都下不动")
 		p.Event(h, "buffer", "115 和 NAS 缓冲都下载不动（24 小时 0%），判定死种，请换资源", "error")
+		p.Notify("❌ "+Label(t.Dir), "115 和 NAS 缓冲都下载不动（24 小时 0%），判定死种，请换资源")
 		return false, inflight
 	}
 	if q.Progress < 1 {
@@ -677,6 +699,7 @@ func (p *Pipeline) Run(ctx context.Context) {
 		if t.Status == "done" && t.Emby == 0 && now()-max(t.Done, t.Added) > embyGiveUp {
 			t.Emby = -now()
 			p.Event(h, "emby", "入库 3 小时 Emby 还没刮削（没收到 Emby 推送），请重新生成 strm 并刮削", "error")
+			p.Notify("⚠️ "+Label(t.Dir), "入库 3 小时 Emby 还没刮削，请在影库 App 任务详情里处理")
 			p.persist(h, t)
 		}
 	}
@@ -726,6 +749,7 @@ func (p *Pipeline) offlineTimeout(ctx context.Context, h string, t *Task, info *
 	if err := p.bufferStart(ctx, h, t, why); err != nil {
 		why = why + "，改用 NAS 缓冲也失败：" + err.Error()
 		p.Event(h, "offline", why, "error")
+		p.Notify("❌ "+Label(t.Dir), why)
 		p.failed(h, t, "dead", why)
 	}
 	return true
@@ -759,6 +783,7 @@ func (p *Pipeline) advanceOffline(ctx context.Context, h string, t *Task, info *
 		_ = p.d.C115.TaskDel(ctx, h)
 		if err := p.bufferStart(ctx, h, t, "115 离线失败"); err != nil {
 			p.failed(h, t, "dead", "115 离线失败，改用 NAS 缓冲也失败："+err.Error())
+			p.Notify("❌ "+Label(t.Dir), "115 离线失败，改用 NAS 缓冲也失败："+err.Error())
 		}
 	case info.Status != 2:
 		if p.offlineTimeout(ctx, h, t, info, age) {
@@ -813,6 +838,8 @@ func (p *Pipeline) finishOne(ctx context.Context, h string, t *Task) {
 	if strings.Contains(t.Dir+"/", "/待识别/") {
 		if t.Status != "needs-id" {
 			t.Status, t.Done = "needs-id", now()
+			_, last := split(t.Dir)
+			p.Notify("❓ "+last, "已下载到 115「待识别」，没有对应的 TMDb 条目，不会入库。请在影库 App 任务详情里「改为另一部」选定作品")
 		}
 		return
 	}
@@ -842,6 +869,7 @@ func (p *Pipeline) finishOne(ctx context.Context, h string, t *Task) {
 		if t.StrmErrors >= strmMaxErr {
 			t.Status = "strm-failed"
 			t.mark("failed")
+			p.Notify("❌ "+Label(t.Dir), fmt.Sprintf("生成 strm 连续失败 %d 次，已停止重试：%v", t.StrmErrors, err))
 		}
 		return
 	}
@@ -870,6 +898,7 @@ func (p *Pipeline) finishOne(ctx context.Context, h string, t *Task) {
 		if res.linked == 0 && res.kept == 0 && t.Warned == 0 {
 			t.Warned = now()
 			p.Event(h, "strm", how+"完成，但没认出可入库的视频（集数解析失败？）", "warn")
+			p.Notify("⚠️ "+Label(t.Dir), how+"完成，但没认出可入库的视频（集数解析失败？）")
 		}
 		return
 	}
@@ -901,6 +930,10 @@ func (p *Pipeline) finishOne(ctx context.Context, h string, t *Task) {
 		msg += fmt.Sprintf("；另有 %d 个第 0 集/超范围的集没入库，需要手动对应特别篇", len(res.zero))
 	}
 	p.Event(h, "strm", msg+"，等待 Emby 刮削", "info")
+	p.Notify("📦 "+Label(t.Dir), msg+"，等待 Emby 刮削…")
+	if p.subs != nil {
+		p.subs(h, t, res.made)
+	}
 }
 
 func (p *Pipeline) embyPath(libOLPath string) string {
@@ -980,6 +1013,9 @@ func (p *Pipeline) ConfirmWaiting(ctx context.Context, paths []string, only stri
 				return true
 			})
 			p.Event(h, "emby", fmt.Sprintf("Emby 已刮削：%s，距提交 %s", msg, dur(at-t.Added)), "info")
+			if k == nil {
+				p.Notify("✅ "+Label(t.Dir), "Emby 已刮削："+msg)
+			}
 			n++
 		}
 	}
@@ -1071,6 +1107,7 @@ func (p *Pipeline) embyCheck(ctx context.Context, h string, t *Task) (int64, str
 	}
 	if warn != "" {
 		p.Event(h, "emby", "可能认错："+warn, "error")
+		p.Notify("⚠️ 可能认错 "+Label(t.Dir), warn+"。不对的话在影库 App 任务详情里「改为另一部」")
 	}
 	return now(), warn, fmt.Sprintf("%s (%d) TMDb %s", it.Name, it.ProductionYear, it.ProviderIds["Tmdb"])
 }

@@ -89,7 +89,7 @@ func TestRoutes(t *testing.T) {
 	if code, _ := call(t, mux, "POST", "/v1/ai/chat", "{}"); code != 501 {
 		t.Errorf("ai chat: %d", code)
 	}
-	if code, m := call(t, mux, "GET", "/v1/system/status", ""); code != 200 || len(m["deps"].([]any)) != 7 {
+	if code, m := call(t, mux, "GET", "/v1/system/status", ""); code != 200 || len(m["deps"].([]any)) != 8 {
 		t.Errorf("status: %d %v", code, m)
 	}
 	if code, m := call(t, mux, "GET", "/v1/drive/list?path=/etc", ""); code != 200 || m["ok"] != false {
@@ -161,7 +161,7 @@ func TestSystemStatusRows(t *testing.T) {
 		t.Fatalf("status %d", code)
 	}
 	want := map[string]string{"Emby": "EMBY_API_KEY", "OpenList": "OPENLIST_PASS", "115": "COOKIE_115", "qBittorrent": "QB_URL",
-		"Prowlarr": "PROWLARR_API_KEY", "TMDb": "TMDB_API_KEY", "FlareSolverr": "FLARESOLVERR_URL"}
+		"Prowlarr": "PROWLARR_API_KEY", "TMDb": "TMDB_API_KEY", "FlareSolverr": "FLARESOLVERR_URL", "通知（Telegram）": "NOTIFY_TELEGRAM_TOKEN"}
 	deps := m["deps"].([]any)
 	if len(deps) != len(want) {
 		t.Fatalf("rows %v", deps)

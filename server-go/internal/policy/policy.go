@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -530,8 +531,10 @@ type Cand struct {
 	Bonus    float64
 	BonusWhy string
 	EpOffset int
-	Score    float64
-	Why      []string
+	// SeasonStarts: for a multi-season pack going into TMDb's merged season, where each of its seasons starts.
+	SeasonStarts map[int]int
+	Score        float64
+	Why          []string
 }
 
 func seasonOK(c *Cand, season int, names map[int]string, counts map[int]int, works []string) (float64, string, bool) {
@@ -719,6 +722,12 @@ type PickInput struct {
 	Names       []string // the work's names
 	MovieYear   string
 	EpMinutes   float64
+	// SeasonStarts: where the release groups' seasons start inside a merged TMDb season, from TMDb's air dates
+	// (batch _cour_starts); nil = infer from the candidates.
+	SeasonStarts map[int]int
+	Siblings     []string // names of other works with the same name (remake, spin-off): titles with them are dropped
+	WantSeasons  []int    // the seasons this run downloads; a multi-season pack with others is marked down
+	SeasonYear   int      // the season's first air year: a release naming another year (±1) is another work
 }
 
 // PickResult: chosen candidates, top-ranked, missing episodes.
@@ -728,8 +737,8 @@ type PickResult struct {
 	Missing []int
 }
 
-// Pick filters by season / movie context, scores and chooses (policy.pick; the merged-season mapping of
-// multi-cour TMDb seasons is not ported yet — such candidates are scored as written).
+// Pick filters by season / movie context, scores and chooses (policy.pick, including the merged-season mapping
+// of multi-cour TMDb seasons in merged.go).
 func Pick(cands []Cand, p *Policy, in PickInput) PickResult {
 	var adj []Cand
 	var keys []string
@@ -738,12 +747,40 @@ func Pick(cands []Cand, p *Policy, in PickInput) PickResult {
 			keys = append(keys, k)
 		}
 	}
+	if in.Kind == "tv" {
+		for i := range cands {
+			FillRange(&cands[i])
+		}
+	}
+	cands = dropSiblings(cands, in.Names, in.Siblings)
+	mg := newMerged(cands, in)
 	for _, c := range cands {
-		if in.Kind == "tv" {
-			FillRange(&c)
+		if mg != nil {
+			if c2, keep, done := mg.adjust(c); done {
+				if keep {
+					adj = append(adj, c2)
+				}
+				continue
+			}
 		}
 		if in.Kind == "tv" && len(c.Episodes) == 0 && len(in.WantEps) > 1 && Match(movieish, c.Title) && !Match(tvPack, c.Title) && len(TitleSeasons(c.Title)) == 0 {
 			continue
+		}
+		if in.Kind == "tv" && in.SeasonYear > 0 && mg == nil {
+			var ys []int
+			for _, m := range FindAll(`[\(\[（【]\s*((?:19|20)\d{2})(?:\s*[-~]\s*(?:19|20)\d{2})?\s*[\)\]）】]`, c.Title) {
+				y, _ := strconv.Atoi(m[1])
+				ys = append(ys, y)
+			}
+			other := len(ys) > 0
+			for _, y := range ys {
+				if abs(y-in.SeasonYear) <= 1 {
+					other = false
+				}
+			}
+			if other {
+				continue // 「Spice and Wolf (2024)」 is not the 2008 one
+			}
 		}
 		if in.Kind == "tv" {
 			bonus, why, ok := seasonOK(&c, in.Season, in.SeasonNames, in.SeasonCount, in.Names)
@@ -753,11 +790,11 @@ func Pick(cands []Cand, p *Policy, in PickInput) PickResult {
 			ss := TitleSeasons(c.Title)
 			var extra []int
 			for _, k := range ss {
-				if k != in.Season {
+				if k != in.Season && !slices.Contains(in.WantSeasons, k) {
 					extra = append(extra, k)
 				}
 			}
-			if (len(ss) > 1 && len(extra) > 0) || Match(`(?i)complete series|全系列|全季|series\s*\+\s*movie`, c.Title) {
+			if (len(ss) > 1 && len(extra) > 0) || (Match(`(?i)complete series|全系列|全季|series\s*\+\s*movie`, c.Title) && len(in.WantSeasons) <= 1) {
 				w := p.w("multi_season_extra")
 				bonus += w
 				if why != "" {

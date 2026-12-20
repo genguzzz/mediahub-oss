@@ -274,6 +274,28 @@ func (c *Client) plan(ctx context.Context, work *ghEntry, want map[int]bool) (ma
 	return out, nil
 }
 
+// SubShareFor: the sub_share work folder for names / year / season and one group's file per wanted episode
+// ({episode: Fetch source "sub_share:<path>"}); work "" = not found (the auto-subtitle step).
+func (c *Client) SubShareFor(ctx context.Context, names []string, year, season int, eps []int) (string, map[int]string, error) {
+	work, err := c.findWork(ctx, names, year, max(season, 1))
+	if err != nil || work == nil {
+		return "", nil, err
+	}
+	want := map[int]bool{}
+	for _, e := range eps {
+		want[e] = true
+	}
+	files, err := c.plan(ctx, work, want)
+	if err != nil {
+		return "", nil, err
+	}
+	out := map[int]string{}
+	for ep, p := range files {
+		out[ep] = "sub_share:" + p
+	}
+	return datePrefix.ReplaceAllString(work.Name, ""), out, nil
+}
+
 func (c *Client) subShare(ctx context.Context, q Query) ([]Result, error) {
 	if q.Year == 0 || !q.Anime || len(q.Names) == 0 {
 		return nil, nil

@@ -5,7 +5,7 @@ description: Operate a running 影库 (mediahub) deployment — ingest tasks and
 
 # mediahub-ops
 
-Everything goes through `<skill_dir>/scripts/ops.sh`, which runs each call on `$DEPLOY_HOST` over ssh and reads tokens there (`APP_TOKEN_CMD`, `ADMIN_TOKEN_CMD`, `MP_API_KEY_CMD`; set them in your instance's `instance.env`, see `instance.env.example`). Nothing secret is printed or copied to your machine. Responses are JSON.
+Everything goes through `<skill_dir>/scripts/ops.sh`, which runs each call on `$DEPLOY_HOST` over ssh and reads tokens there (`APP_TOKEN_CMD`, `ADMIN_TOKEN_CMD`; `MP_API_KEY_CMD` only for the raw `hub` / `mp` calls to an old MoviePilot stack; set them in your instance's `instance.env`, see `instance.env.example`). Nothing secret is printed or copied to your machine. Responses are JSON. Every command talks to the Go server's `/v1` (`server-go/`); the task commands also work against the old Node server.
 
 ## Commands
 
@@ -15,6 +15,7 @@ ops.sh task <hash>                event log + download detail (115 state or NAS 
 ops.sh candidates <hash>          other releases for the same work/season/episodes, scored
 ops.sh reselect <hash> <magnet> [true]   swap release (cancel + blacklist old); true = NAS buffer
 ops.sh retry <hash> [strm|buffer|offline]  retry a task step
+ops.sh task-meta <hash> '<json>'  change a task's ingest parameters (merged_season, ep_offset, season_starts, ep_max; null deletes), then `retry <hash>`
 ops.sh cancel <hash>              cancel a task and delete what it downloaded on 115
 ops.sh health [run]               last health findings / scan now (read-only)
 ops.sh fix <key> <id>             act on one finding (hentai_ids → identify, unconfirmed → re-check)
@@ -30,11 +31,12 @@ ops.sh srvlog [pattern] [since]   server log lines (journald JSON), e.g. `srvlog
 ops.sh cache [clear | maxage <秒> | off]   app/server cache control: show; clear (new epoch: every app drops its cached lists, server caches emptied); cap list freshness
 ops.sh config [set <key> <json> | unset <key>]   remote app config (docs/APP.md#remote-config), e.g. `config set aiOrb false`
 ops.sh img <path>                 fetch one backend image: status, type, bytes, time
-ops.sh subs | sub <id>            MP subscriptions / one subscription's per-episode state
+ops.sh subs | sub <id>            subscriptions + RSS / auto-subscribe status / one subscription's per-episode state
 ops.sh blacklist                  releases the pipeline will not pick again
-ops.sh policy [set '<json>']      selection policy (merge update)
-ops.sh relib <series> <jp-name>   re-identify a 里番 series on Bangumi and move its library folder
-ops.sh test                       plugin connectivity (Prowlarr/OpenList/115/qB/Emby)
+ops.sh policy [set '<json>' | reset]   selection policy (merge update; reset = back to POLICY / defaults)
+ops.sh override ['<json>']        per-work ingest overrides; set {"tmdbid":N,"season":S,"merged_season":2,"ep_offset":40} or {"merge_into":"动漫/<folder>"}; only tmdbid+season deletes
+ops.sh bangumi <hash> <id>        a 里番 task Bangumi did not recognise: use this Bangumi id and continue
+ops.sh test                       system status (Emby/OpenList/115/qB/Prowlarr/TMDb/FlareSolverr/通知)
 ops.sh v1|admin|hub|mp <METHOD> <path> [json]   raw call (backend /v1, /admin, plugin, MoviePilot)
 ```
 

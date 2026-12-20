@@ -323,17 +323,17 @@ func (m *Manager) SearchNow(ctx context.Context, id int) (int, error) {
 		}
 		var eps []int
 		if s.Type == "tv" {
-			for _, e := range it.Episodes {
+			for _, e := range it.LibEpisodes() {
 				// a subscription starting mid-season (a later cour TMDb merged into one season): releases number
 				// the cour from 1, so an episode below the start is cour-relative (ep_offset shifts the strm too)
-				if s.Start > 1 && e < s.Start {
+				if s.Start > 1 && e < s.Start && it.EpOffset == 0 && len(it.SeasonStarts) == 0 {
 					e += s.Start - 1
 				}
 				if need[e] {
 					eps = append(eps, e)
 				}
 			}
-			if len(it.Episodes) == 0 { // a season pack without numbers: everything still wanted
+			if len(it.LibEpisodes()) == 0 { // a season pack without numbers: everything still wanted
 				eps = append(eps, want...)
 			}
 			if len(eps) == 0 {
@@ -346,8 +346,13 @@ func (m *Manager) SearchNow(ctx context.Context, id int) (int, error) {
 			pick["why"] = it.Why
 		}
 		extra := pipeline.Meta{"sub_id": s.ID, "episodes": toAny(eps), "pick": pick}
-		if s.Type == "tv" && s.Start > 1 {
-			extra["ep_offset"] = s.Start - 1
+		if s.Type == "tv" {
+			for k, v := range it.IngestMeta(s.Season, md.MergedSeason()) {
+				extra[k] = v // a 「第N季」 release mapped into TMDb's merged season
+			}
+			if _, ok := extra["ep_offset"]; !ok && s.Start > 1 {
+				extra["ep_offset"] = s.Start - 1
+			}
 		}
 		if m.Get(id) == nil {
 			return n, nil
@@ -389,6 +394,8 @@ func (m *Manager) onFail(h string, t *pipeline.Task, reason string) {
 	}
 	cur := m.Get(id)
 	if cur == nil {
+		m.d.Pipe.Event(h, "manual", fmt.Sprintf("订阅 %d 已结束，没法把这几集还给订阅，请手动换资源", id), "warn")
+		m.d.Pipe.Notify("⚠️ "+pipeline.Label(t.Dir), reason+"，但对应订阅已结束：请在影库 App 任务详情里「换一个资源」")
 		return
 	}
 	drop := map[int]bool{}

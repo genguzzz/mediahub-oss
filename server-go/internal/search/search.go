@@ -11,7 +11,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +57,45 @@ type Item struct {
 	Recommended bool     `json:"recommended"`
 	Have        int      `json:"have"`
 	Tags        []string `json:"tags"`
+	// EpOffset / SeasonStarts: how a release group's 「第N季」 maps into TMDb's merged season (episodes above are
+	// already in TMDb numbering); the submit carries them into the task so the strm get the same numbers.
+	EpOffset       int         `json:"epOffset,omitempty"`
+	SeasonStarts   map[int]int `json:"seasonStarts,omitempty"`
+	MergedEpisodes []int       `json:"mergedEpisodes,omitempty"` // Episodes in the merged season's numbering
+}
+
+// LibEpisodes: the episodes in library (TMDb) numbering.
+func (it *Item) LibEpisodes() []int {
+	if len(it.MergedEpisodes) > 0 {
+		return it.MergedEpisodes
+	}
+	return it.Episodes
+}
+
+// IngestMeta: the task meta a pick of this item needs beyond the work (merged season numbering, the episodes in
+// TMDb numbering, the highest episode of a pack).
+func (it *Item) IngestMeta(season *int, mergedSeason int) map[string]any {
+	out := map[string]any{}
+	if season == nil || mergedSeason == 0 || *season != mergedSeason {
+		return out
+	}
+	if it.EpOffset > 0 || len(it.SeasonStarts) > 0 {
+		out["merged_season"] = mergedSeason
+		if it.EpOffset > 0 {
+			out["ep_offset"] = it.EpOffset
+		}
+		if len(it.SeasonStarts) > 0 {
+			ss := map[string]any{}
+			for k, v := range it.SeasonStarts {
+				ss[strconv.Itoa(k)] = v
+			}
+			out["season_starts"] = ss
+		}
+		if eps := it.LibEpisodes(); len(eps) > 0 {
+			out["ep_max"] = slices.Max(eps)
+		}
+	}
+	return out
 }
 
 // NewItem builds a result from a source row ("" id when it has no hash).
@@ -124,6 +165,12 @@ type Job struct {
 	pairs     []*pair
 	have      map[int]bool
 	aired     []int
+	starts    map[int]int // cour starts inside a merged TMDb season (nil = not merged)
+}
+
+// merged: the job's season is a merged TMDb season (several release-group seasons in one).
+func (j *Job) merged() bool {
+	return j.kind == "tv" && j.media != nil && j.season != nil && j.media.MergedSeason() == *j.season
 }
 
 type Engine struct {
@@ -355,8 +402,12 @@ func (e *Engine) setup(ctx context.Context, j *Job) error {
 		}
 		if j.kind == "tv" {
 			a := e.d.TMDb.Aired(ctx, j.tmdbid, season)
+			var st map[int]int
+			if j.media != nil && j.media.MergedSeason() == season {
+				st = e.d.TMDb.CourStarts(ctx, j.tmdbid, season)
+			}
 			j.mu.Lock()
-			j.aired = a
+			j.aired, j.starts = a, st
 			j.mu.Unlock()
 		}
 	}
@@ -540,7 +591,7 @@ func (e *Engine) absorb(j *Job, rows []indexer.Row, p *pair) int {
 			if !identity(j.media, r.Title) {
 				continue
 			}
-			if j.kind == "tv" && j.season != nil {
+			if j.kind == "tv" && j.season != nil && !j.merged() {
 				if ss := policy.TitleSeasons(r.Title); len(ss) > 0 {
 					hit := false
 					for _, s := range ss {
@@ -627,18 +678,34 @@ func (e *Engine) rank(j *Job) {
 			in.WantEps = j.aired
 			if j.season != nil {
 				in.Season = *j.season
+				in.SeasonCount = m.SeasonEpisodes()
+				in.SeasonNames = map[int]string{}
+				for _, s := range m.Seasons {
+					in.SeasonNames[s.SeasonNumber] = s.Name
+					if s.SeasonNumber == *j.season && len(s.AirDate) >= 4 {
+						in.SeasonYear, _ = strconv.Atoi(s.AirDate[:4])
+					}
+				}
+				in.SeasonStarts = j.starts
 			}
 		} else {
 			in.MovieYear = m.Year
 		}
+		for _, it := range j.items {
+			it.EpOffset, it.SeasonStarts, it.MergedEpisodes = 0, nil, nil
+		}
 		for _, c := range policy.Pick(cands, pol, in).Chosen {
-			j.items[c.Idx].Recommended = true
+			it := j.items[c.Idx]
+			it.Recommended = true
+			if j.merged() && (c.EpOffset > 0 || len(c.SeasonStarts) > 0) {
+				it.EpOffset, it.SeasonStarts, it.MergedEpisodes = c.EpOffset, c.SeasonStarts, c.Episodes
+			}
 		}
 	}
 	for _, it := range j.items {
 		it.Have = 0
 		if j.kind == "tv" {
-			for _, ep := range it.Episodes {
+			for _, ep := range it.LibEpisodes() {
 				if j.have[ep] {
 					it.Have++
 				}

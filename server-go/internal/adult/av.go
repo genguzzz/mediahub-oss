@@ -324,6 +324,11 @@ func (a *AV) fail(h, msg string) {
 	})
 	a.p.Event(h, "emby", msg, "error")
 	slog.Warn("AV scrape failed", "mod", "av", "task", h[:8], "why", msg)
+	name := h[:8]
+	if t := a.p.Get(h); t != nil {
+		name = first(t.Meta.Str("code"), t.Name, t.Title, name)
+	}
+	a.p.Notify("⚠️ AV 刮削失败", name+"："+msg+"（改名后点「重新刮削」，或在 MDC 网页手动处理）")
 }
 
 // organise: MDC moved the strm to /media/library/<演员>/<番号>/<番号>.strm → the 115 file moves to
@@ -413,6 +418,7 @@ func (a *AV) organise(ctx context.Context, h string, t *pipeline.Task, mt mdcTas
 		return true
 	})
 	a.p.Event(h, "emby", "MDC 刮削完成，已整理到 AV/"+relDir, "info")
+	a.p.Notify("🔞 AV 入库", first(t.Meta.Str("code"), t.Name)+" → AV/"+relDir)
 	slog.Info("AV ingested", "mod", "av", "code", t.Meta.Str("code"), "dir", relDir)
 	return nil
 }
