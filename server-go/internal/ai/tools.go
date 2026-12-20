@@ -440,7 +440,23 @@ var nonEmpty = P{"type": "string", "minLength": 1}
 
 // apiBlocked: not for the assistant — server settings and secrets, its own chats, logs, binary streams, and the Go
 // server's sign-in, invites and Emby user / server administration (web UI only).
-var apiBlocked = regexp.MustCompile(`^/v1/(ai|emby/account|javdb/session|logs|events|img|stream|subs/file|config|auth|invites|embyadmin|remux)(/|$)`)
+// /v1/hentai/import replaces the 里番 state wholesale (the one-time migration's route).
+var apiBlocked = regexp.MustCompile(`^/v1/(ai|emby/account|javdb/session|logs|events|img|stream|subs/file|config|auth|invites|embyadmin|remux|hentai/import)(/|$)`)
+
+// settingWrite: changes the selection policy (or resets it), a work's stored override, or a task's ingest
+// parameters — only after the owner agreed (confirmed=true).
+var settingWrite = regexp.MustCompile(`^/v1/(policy|overrides|pipeline/[^/]+/meta)$`)
+
+// subsInstallRe: a subtitle install; its "url:" source would make the server fetch any address the model was
+// given (a page's injected text included), so the assistant installs only found or library files.
+var subsInstallRe = regexp.MustCompile(`^/v1/emby/item/\w+/subtitles/install$`)
+
+func urlSubtitle(source any) error {
+	if strings.HasPrefix(strings.TrimSpace(str(source)), "url:") {
+		return tErr("助手不能用 url: 链接装字幕：用 subtitles 的 search / files 找到的字幕，或主人在 App 里装")
+	}
+	return nil
+}
 var adultPath = regexp.MustCompile(`^/v1/(catalog|av)(/|$)`)
 var destructiveRe = regexp.MustCompile(`/(delete|cancel|remove)$`)
 var embyDeleteRe = regexp.MustCompile(`^/v1/emby/item/\w+/delete$`)
@@ -781,7 +797,7 @@ func init() {
 			},
 			run: runSubtitles},
 		{name: "app_api", tier: "write",
-			desc: "调用影库服务端自己的 API（App 能做的事都在这里：Emby 条目全部元数据和文件（strm 指向、码率、音轨字幕轨）、入库任务的查看重试换源取消、115 离线和网盘、qBittorrent、统计、健康检查和修复、订阅、黑名单、索引器……）。路径只能用 read_knowledge topic=api 清单里的（没读过先读），不要猜。GET 随便读；POST/PUT/DELETE 只在主人要求时做。删除、取消、移除类操作（会删文件或丢任务）必须先跟主人说清楚影响、得到明确同意后，带 confirmed=true 再调；Emby 删除先 dryRun 看计划。method + path（以 /v1/ 开头，可带 ?查询参数）+ body。",
+			desc: "调用影库服务端自己的 API（App 能做的事都在这里：Emby 条目全部元数据和文件（strm 指向、码率、音轨字幕轨）、入库任务的查看重试换源取消、115 离线和网盘、qBittorrent、统计、健康检查和修复、订阅、黑名单、索引器……）。路径只能用 read_knowledge topic=api 清单里的（没读过先读），不要猜。GET 随便读；POST/PUT/DELETE 只在主人要求时做。删除、取消、移除类操作（会删文件或丢任务）必须先跟主人说清楚影响、得到明确同意后，带 confirmed=true 再调；改选片策略（/v1/policy）、分季覆盖（/v1/overrides）、任务入库参数（/v1/pipeline/<hash>/meta）也一样；Emby 删除先 dryRun 看计划。method + path（以 /v1/ 开头，可带 ?查询参数）+ body。",
 			schema: obj_(P{"method": P{"type": "string", "enum": []string{"GET", "POST", "PUT", "DELETE"}}, "path": P{"type": "string", "pattern": `^/v1/[^\s#]*$`, "maxLength": 600},
 				"body": P{"type": "object"}, "confirmed": P{"type": "boolean"}}, "method", "path"),
 			label: func(a args) string {
@@ -1583,6 +1599,9 @@ func runSubtitles(ctx context.Context, t *turnTools, a args) (any, error) {
 	if err := need("source", a["source"]); err != nil {
 		return nil, err
 	}
+	if err := urlSubtitle(a["source"]); err != nil {
+		return nil, err
+	}
 	return t.send(ctx, "POST", "/v1/emby/item/"+a.s("embyId")+"/subtitles/install", raw{"source": a["source"], "target": a["target"], "lang": a["lang"], "align": a["align"]})
 }
 
@@ -1605,6 +1624,14 @@ func runAppAPI(ctx context.Context, t *turnTools, a args) (any, error) {
 	destructive := method == "DELETE" || destructiveRe.MatchString(p) || p == "/v1/qb/action" && str(body["action"]) == "delete"
 	if destructive && !confirmed {
 		return nil, tErr("这是删除/取消类操作：先向主人说明会发生什么，得到明确同意后带 confirmed=true 再调")
+	}
+	if method != "GET" && settingWrite.MatchString(p) && !confirmed {
+		return nil, tErr("这会改动选片策略、作品的分季覆盖或任务的入库参数：先向主人说明改什么，得到明确同意后带 confirmed=true 再调")
+	}
+	if subsInstallRe.MatchString(p) {
+		if err := urlSubtitle(body["source"]); err != nil {
+			return nil, err
+		}
 	}
 	if embyDeleteRe.MatchString(p) && !confirmed {
 		b := raw{}
