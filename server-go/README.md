@@ -37,6 +37,8 @@ iPhone 影库 / 浏览器 ──HTTPS──▶ mediahub (Go, :8793)
 | `internal/ai` | AI 助手 `/v1/ai/*`、`/admin/ai/settings`：模型在 agentd 里跑（`AGENTD_URL` / `AGENTD_TOKEN`），每轮的工具经 `/internal/mcp/<令牌>`（只答 127.0.0.1）交给 agentd，工具在进程内经 mux 调本服务的 `/v1` 路由；对话、记忆、设置沿用 Node 版的 `DATA_DIR/ai/` 文件（[docs/AI.md](../docs/AI.md)） | `server/src/ai/*` |
 | `internal/subsearch` | 在线字幕：迅雷（免密钥）、射手网（可选 `ASSRT_TOKEN`）、sub_share（直接读 GitHub，只收动画）；字幕按时间读成文本；安装字幕时按音轨校准 ASS 时间轴（ffmpeg） | `subsearch.ts`、`assrt.ts`、`subtitles.ts`、插件 `subs.py` |
 | `internal/ugc`、`internal/douban` | B 站 / YouTube 视频、UP 主与频道、直播、评论、字幕（`/v1/ugc/*`，出口 `bilibili` / `youtube`）；豆瓣相关推荐（`/v1/douban/related`，直接读豆瓣移动版接口，出口 `douban`） | `ugc.ts`；原来经 MoviePilot `/douban/recommend` |
+| `internal/autosubs` | 自动补中文字幕：入库后没有中文字幕的动画集从 sub_share 补，ffmpeg 比对时间轴并平移（`AUTO_SUBS`） | 插件 `pipeline.autosubs`、`subs.py` |
+| `internal/notify` | 通知（Telegram bot → 群，`NOTIFY_TELEGRAM_*`）：入库、失败、待识别、补字幕、AV / 里番、批量、自动订阅 | 插件 `self.notify` 经 MoviePilot 消息渠道 |
 | `internal/catalog` | 在线源目录与解析播放 | `server/src/catalog/*`、`egress.ts` |
 | `internal/updates`、`internal/images` | Expo OTA、图片代理与缓存 | `updates.ts`、`images.ts` |
 | `internal/web` | 内置 Web 界面、`/emby/*` 反代、Emby 管理接口 `/v1/embyadmin/*` | 新增 |
@@ -54,8 +56,8 @@ iPhone 影库 / 浏览器 ──HTTPS──▶ mediahub (Go, :8793)
 
 改造的来龙去脉、切换步骤和提交记录见 [docs/GO_SERVER.md](../docs/GO_SERVER.md)。
 
-- **已有**：App 的全部主要 `/v1` 接口；TMDb 搜索/详情/发现（TMDb 榜单、豆瓣榜单（直接读豆瓣移动版接口）+ Bangumi 每日放送；api.bgm.tv 从服务器要 15–25 秒且偶尔 502，所以保留上一次取到的放送表，超过 6 小时在后台刷新，失败时记日志并继续用旧的）；渐进资源搜索 + 选片打分；影视、AV、里番入库（115 离线、NAS 缓冲、strm、Emby 确认）、任务列表/事件/重试/取消/删除/黑名单/换资源；订阅、RSS、自动订阅新番；在线字幕搜索；在线源目录；AI 助手（经 agentd）；OTA；Emby 账号与邀请；Web 界面（浏览、播放器、Emby 管理、发现、搜索入库、订阅、任务、健康）；Dockerfile。
-- **还没有**（接口返回 501 和中文说明，App 里显示错误而不是崩溃）：合并季/绝对集号换算的全部细节、自动补字幕（sub_share）、插件维护接口；iOS 壳（Capacitor）还没做。
+- **已有**：App 的全部主要 `/v1` 接口；TMDb 搜索/详情/发现（TMDb 榜单、豆瓣榜单（直接读豆瓣移动版接口）+ Bangumi 每日放送；api.bgm.tv 从服务器要 15–25 秒且偶尔 502，所以保留上一次取到的放送表，超过 6 小时在后台刷新，失败时记日志并继续用旧的）；渐进资源搜索 + 选片打分；影视、AV、里番入库（115 离线、NAS 缓冲、strm、Emby 确认）、任务列表/事件/重试/取消/删除/黑名单/换资源；订阅、RSS、自动订阅新番；在线字幕搜索；在线源目录；AI 助手（经 agentd）；OTA；Emby 账号与邀请；Web 界面（浏览、播放器、Emby 管理、发现、搜索入库、订阅、任务、健康）；Dockerfile。自动入库（批量规则）、选片策略与按作品覆盖、自动补字幕、通知（Telegram）、合并季与绝对集号换算。
+- **还没有**：iOS 壳（Capacitor）。插件功能逐项对照见 [docs/moviepilot-removal.md](docs/moviepilot-removal.md)「Plugin features」。
 
 ## AV 与里番
 

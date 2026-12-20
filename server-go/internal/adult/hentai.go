@@ -655,6 +655,7 @@ func (h *Hentai) Finish(ctx context.Context, hash string, t *pipeline.Task, vids
 		t.Status, t.Done = "needs-id", time.Now().Unix()
 		t.Meta["lib"] = lib
 		h.p.Event(hash, "strm", "Bangumi 上找不到「"+series+"」：在任务详情里指定 Bangumi ID 后继续", "warn")
+		h.p.Notify("❓ 里番待识别", first(t.Meta.Str("title"), t.Name, series)+"：Bangumi 没找到，请指定作品")
 		return nil, 0, nil
 	}
 	season := max(s.Season, 1)
@@ -727,6 +728,7 @@ func (h *Hentai) Finish(ctx context.Context, hash string, t *pipeline.Task, vids
 			how := h.emby.Nudge(ctx, []string{h.p.EmbyPath(h.libOL() + "/" + lib)}, "Bangumi", strconv.Itoa(s.Bgm.ID), "Series")
 			h.p.Event(hash, "emby", tern(how == "refresh", "已让 Emby 刷新这一部", "已通知 Emby 扫描新目录")+"，等待 Bangumi 刮削", "info")
 		}
+		h.p.Notify("🔞 里番入库", fmt.Sprintf("%s：%d 集，等待 Bangumi 刮削", lib, len(made)))
 	}
 	return made, kept, nil
 }

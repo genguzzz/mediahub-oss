@@ -423,6 +423,44 @@ type Episode struct {
 	Name          string `json:"name"`
 }
 
+// MergedSeason: the one regular season with ≥ 30 episodes, where TMDb merged several cours that release groups
+// publish as 「第二季」「第三季」 (文豪野犬 S1 = 60 集); 0 = none (plugin _merged_season).
+func (m *Media) MergedSeason() int {
+	var big []int
+	for s, n := range m.SeasonEpisodes() {
+		if n >= 30 {
+			big = append(big, s)
+		}
+	}
+	if len(big) == 1 {
+		return big[0]
+	}
+	return 0
+}
+
+// CourStarts: where each release-group season starts inside a merged TMDb season — a gap of more than 45 days
+// between two episodes' air dates starts the next one (文豪野犬 → {1:1, 2:13, 3:25, 4:37, 5:50}; batch _cour_starts).
+func (c *Client) CourStarts(ctx context.Context, id, season int) map[int]int {
+	eps, err := c.SeasonEpisodes(ctx, id, season)
+	if err != nil {
+		return nil
+	}
+	out, k := map[int]int{1: 1}, 1
+	var prev time.Time
+	for _, e := range eps {
+		d, err := time.Parse("2006-01-02", e.AirDate)
+		if err != nil {
+			continue
+		}
+		if !prev.IsZero() && d.Sub(prev) > 45*24*time.Hour {
+			k++
+			out[k] = e.EpisodeNumber
+		}
+		prev = d
+	}
+	return out
+}
+
 // SeasonEpisodes lists the episodes of one season (air dates for 未播 / 缺).
 func (c *Client) SeasonEpisodes(ctx context.Context, id, season int) ([]Episode, error) {
 	return cache.Remember(fmt.Sprintf("tmdb:season:%d:%d", id, season), 6*time.Hour, func() ([]Episode, error) {

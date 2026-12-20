@@ -1,5 +1,5 @@
 // Package testfake: in-process fakes of the services the server talks to (Prowlarr, TMDb, 115, OpenList,
-// qBittorrent, Bangumi), for tests only. They share one file tree: 115 is mounted in OpenList at /115, so a
+// qBittorrent, Bangumi, the Telegram Bot API), for tests only. They share one file tree: 115 is mounted in OpenList at /115, so a
 // finished 115 offline task or a qBittorrent download shows up in OpenList the way it does in a real deployment.
 // No test needs MoviePilot or the network.
 package testfake
@@ -50,7 +50,9 @@ type Torrent struct {
 type World struct {
 	mu sync.Mutex
 
-	Prowlarr, TMDb, OpenList, QB, Cloud, Bangumi *httptest.Server
+	Prowlarr, TMDb, OpenList, QB, Cloud, Bangumi, Telegram *httptest.Server
+
+	Sent []TelegramMessage // Bot API sendMessage calls
 
 	Releases []Release
 	Queries  []string // Prowlarr queries in order
@@ -82,6 +84,7 @@ func New() *World {
 	w.OpenList = httptest.NewServer(http.HandlerFunc(w.openlist))
 	w.QB = httptest.NewServer(http.HandlerFunc(w.qb))
 	w.Cloud = httptest.NewServer(http.HandlerFunc(w.cloud115))
+	w.Telegram = httptest.NewServer(http.HandlerFunc(w.telegram))
 	w.Bangumi = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -91,9 +94,53 @@ func New() *World {
 }
 
 func (w *World) Close() {
-	for _, s := range []*httptest.Server{w.Prowlarr, w.TMDb, w.OpenList, w.QB, w.Cloud, w.Bangumi} {
+	for _, s := range []*httptest.Server{w.Prowlarr, w.TMDb, w.OpenList, w.QB, w.Cloud, w.Bangumi, w.Telegram} {
 		s.Close()
 	}
+}
+
+// TelegramMessage is one sendMessage call to the fake Bot API (token = the path's bot<token>).
+type TelegramMessage struct {
+	Token, Chat, Text string
+}
+
+// TelegramToken is the only token the fake Bot API accepts.
+const TelegramToken = "123:fake"
+
+func (w *World) telegram(rw http.ResponseWriter, r *http.Request) {
+	parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/bot"), "/", 2)
+	if len(parts) != 2 || parts[0] != TelegramToken {
+		rw.WriteHeader(401)
+		writeJSON(rw, map[string]any{"ok": false, "description": "Unauthorized"})
+		return
+	}
+	switch parts[1] {
+	case "getMe":
+		writeJSON(rw, map[string]any{"ok": true, "result": map[string]any{"id": 123, "is_bot": true}})
+	case "sendMessage":
+		var b struct {
+			Chat any    `json:"chat_id"`
+			Text string `json:"text"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		w.mu.Lock()
+		w.Sent = append(w.Sent, TelegramMessage{Token: parts[0], Chat: fmt.Sprint(b.Chat), Text: b.Text})
+		w.mu.Unlock()
+		writeJSON(rw, map[string]any{"ok": true, "result": map[string]any{"message_id": len(w.Sent)}})
+	default:
+		rw.WriteHeader(404)
+	}
+}
+
+// Messages: the texts sent to the fake Bot API so far.
+func (w *World) Messages() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []string
+	for _, m := range w.Sent {
+		out = append(out, m.Text)
+	}
+	return out
 }
 
 // Client115 is an HTTP client that sends the 115 hosts (webapi.115.com, 115.com) to the fake.

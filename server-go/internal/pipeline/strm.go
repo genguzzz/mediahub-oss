@@ -204,8 +204,11 @@ func (p *Pipeline) makeStrms(ctx context.Context, d string, meta Meta, scope str
 	}
 	off0 := meta.IntOr("ep_offset", 0)
 	epMax := meta.IntOr("ep_max", 0)
+	starts := seasonStarts(meta)
 	delta := 0
-	if off0 > 0 {
+	if off0 > 0 && len(starts) == 0 {
+		// the pack already uses the publisher's absolute numbers (VCB 文豪野犬 S3 is [26]-[37]) that do not start
+		// where TMDb does (25): shift the whole pack to start at off0+1
 		lowest := -1
 		for _, v := range vids {
 			if float64(v.Size) < minEp {
@@ -226,6 +229,11 @@ func (p *Pipeline) makeStrms(ctx context.Context, d string, meta Meta, scope str
 	if !hasMerged {
 		nSeason = meta.IntOr("ep_count", 0)
 	}
+	absOff := meta.IntOr("abs_offset", 0)
+	off := off0
+	if len(starts) > 0 {
+		off = 0 // season_starts already gave absolute numbers
+	}
 	sort.Slice(vids, func(a, b int) bool { return vids[a].Size > vids[b].Size })
 	madeSet := map[string]bool{}
 	for _, v := range vids {
@@ -242,6 +250,27 @@ func (p *Pipeline) makeStrms(ctx context.Context, d string, meta Meta, scope str
 		if delta > 0 && e > off0 {
 			e -= delta
 		}
+		if len(starts) > 0 && e > 0 && e <= 30 {
+			// a multi-season pack going into TMDb's merged season: the season in the file's subfolder or name says
+			// where it starts (「S1+S2」 pack, S2 episode 1 → episode 13)
+			rel := remote[len(d)+1:]
+			if scope != "" {
+				if _, rest, ok := strings.Cut(rel, "/"); ok {
+					rel = rest
+				}
+			}
+			k := s
+			if k <= 0 {
+				k = policy.TitleSeason(rel)
+			}
+			if k <= 0 {
+				k = 1
+			}
+			s = -1
+			if st, ok := starts[k]; ok {
+				e = st - 1 + e
+			}
+		}
 		season := s
 		if season < 0 {
 			season = tern(dirSeason < 0, 1, dirSeason)
@@ -249,8 +278,11 @@ func (p *Pipeline) makeStrms(ctx context.Context, d string, meta Meta, scope str
 		if hasMerged {
 			season = merged
 		}
-		if off0 > 0 && e > 0 && e <= off0 {
-			e += off0
+		if off > 0 && e > 0 && e <= off {
+			e += off // TMDb merged the seasons: a season-relative number gets the offset, an absolute one stays
+		}
+		if absOff > 0 && nSeason > 0 && season == metaSeason && e > nSeason && e-absOff >= 1 && e-absOff <= nSeason {
+			e -= absOff // an absolute number (「第二季 [27]」) → the season's number
 		}
 		if nSeason > 0 && season == metaSeason && e > nSeason+2 {
 			slog.Info("集号超出 TMDb 本季集数，不入库", "mod", "pipeline", "ep", e, "count", nSeason, "file", cut(remote, 90))

@@ -65,6 +65,12 @@ type Config struct {
 	MDCURL       string // MDC (AV scraper) backend; empty = AV ingest stops at MDC's inbox
 	BangumiToken string // optional: Bangumi API token for 里番 identification; never logged
 	HentaiAuto   bool   // HENTAI_AUTO=1: follow list + sukebei RSS 里番 ingest on their own
+
+	// Notifications (internal/notify): the Telegram bot + chat the plugin's MoviePilot channel posted to.
+	NotifyTelegramToken string // never logged
+	NotifyTelegramChat  string
+	NotifyProxy         string // optional proxy for api.telegram.org
+	AutoSubs            bool   // AUTO_SUBS (default on): fetch Chinese subtitles from sub_share after an anime ingest
 	// AdminUsers: the Emby user IDs that administer this site. Sign-in is Emby's, but being an Emby administrator
 	// is a separate matter: when the list is set, only these accounts are admins here; when empty, Emby's own
 	// administrators are.
@@ -137,6 +143,10 @@ func Load() (*Config, error) {
 	c.MDCURL = strings.TrimRight(os.Getenv("MDC_URL"), "/")
 	c.BangumiToken = strings.TrimSpace(os.Getenv("BANGUMI_TOKEN"))
 	c.HentaiAuto = os.Getenv("HENTAI_AUTO") == "1"
+	c.NotifyTelegramToken = strings.TrimSpace(os.Getenv("NOTIFY_TELEGRAM_TOKEN"))
+	c.NotifyTelegramChat = strings.TrimSpace(os.Getenv("NOTIFY_TELEGRAM_CHAT"))
+	c.NotifyProxy = strings.TrimSpace(os.Getenv("NOTIFY_PROXY"))
+	c.AutoSubs = env("AUTO_SUBS", "1") != "0"
 	for _, id := range strings.Split(os.Getenv("ADMIN_USERS"), ",") {
 		if id = strings.TrimSpace(id); id != "" {
 			c.AdminUsers = append(c.AdminUsers, strings.ToLower(id))

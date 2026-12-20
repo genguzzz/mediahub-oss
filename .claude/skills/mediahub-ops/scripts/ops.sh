@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Operate a mediahub deployment from your machine: backend /v1 + /admin, the Prowlarr115 plugin /hub/*, MoviePilot.
+# Operate a mediahub deployment from your machine: backend /v1 + /admin (the Go server; the old plugin /hub/* and
+# MoviePilot only through the raw `hub` / `mp` commands).
 # Every call runs on $DEPLOY_HOST over ssh; tokens are read there by the *_CMD settings and never printed or copied.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -7,7 +8,7 @@ ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd -P)"
 # shellcheck source=/dev/null
 . "$ROOT/scripts/lib/instance.sh"
 instance_load
-instance_require DEPLOY_HOST APP_TOKEN_CMD ADMIN_TOKEN_CMD MP_API_KEY_CMD
+instance_require DEPLOY_HOST APP_TOKEN_CMD ADMIN_TOKEN_CMD
 MP_URL="${MP_URL:-http://127.0.0.1:3000}"
 SERVER_LOCAL_URL="${SERVER_LOCAL_URL:-http://127.0.0.1:8793}"
 PLUGIN="${PLUGIN_ID:-Prowlarr115}"
@@ -18,7 +19,7 @@ remote() {
   case "$auth" in
     app) cmd="$APP_TOKEN_CMD"; hdr="authorization: Bearer" ;;
     admin) cmd="$ADMIN_TOKEN_CMD"; hdr="authorization: Bearer" ;;
-    mp) cmd="$MP_API_KEY_CMD"; hdr="X-API-KEY:" ;;
+    mp) cmd="${MP_API_KEY_CMD:?set MP_API_KEY_CMD for the old MoviePilot stack}"; hdr="X-API-KEY:" ;;
   esac
   # shellcheck disable=SC2029
   ssh "$DEPLOY_HOST" "T=\$($cmd); curl -sS --noproxy '*' -m 180 -X $method -H \"$hdr \$T\" -H 'content-type: application/json' \
@@ -43,15 +44,16 @@ case "$cmd" in
   admin) adm "$@" ;;
   hub) hub "$@" ;;
   mp) mp "$@" ;;
-  tasks) hub GET "/hub/pipeline?limit=${1:-30}&live=true" ;;
-  task) hub GET "/hub/task/events?hash=$1"; hub GET "/hub/task/files?hash=$1" ;;
-  candidates) hub GET "/hub/task/candidates?hash=$1" ;;
-  reselect) hub POST /hub/task/reselect "{\"hash\":\"$1\",\"magnet\":\"$2\",\"buffer\":${3:-false}}" ;;
-  retry) hub POST "/retry?hash=$1&mode=${2:-strm}" ;;
-  cancel) hub POST /cancel "{\"hashes\":[\"$1\"]}" ;;
+  tasks) v1 GET "/v1/pipeline?limit=${1:-30}" ;;
+  task) v1 GET "/v1/pipeline/$1/events"; v1 GET "/v1/pipeline/$1/files" ;;
+  candidates) v1 GET "/v1/pipeline/$1/candidates" ;;
+  reselect) v1 POST "/v1/pipeline/$1/reselect" "{\"magnet\":\"$2\",\"buffer\":${3:-false}}" ;;
+  retry) v1 POST "/v1/pipeline/$1/retry" "{\"mode\":\"${2:-strm}\"}" ;;
+  cancel) v1 POST "/v1/pipeline/$1/cancel" '{}' ;;
+  task-meta) v1 POST "/v1/pipeline/$1/meta" "{\"meta\":$2}" ;;
   health) if [ "${1:-}" = run ]; then v1 POST /v1/health/run '{}'; else v1 GET /v1/health; fi ;;
   fix) v1 POST /v1/health/fix "{\"key\":\"$1\",\"id\":\"$2\"}" ;;
-  confirm) hub POST /hub/emby/confirm '{}' ;;
+  confirm) v1 POST /v1/health/fix '{"key":"unconfirmed","id":""}' ;;
   stats) if [ "${1:-}" = refresh ]; then v1 GET '/v1/stats?refresh=1'; else v1 GET /v1/stats; fi ;;
   emby-events) adm GET /admin/emby/events ;;
   feedback) adm GET /admin/feedback ;;
@@ -64,12 +66,13 @@ case "$cmd" in
   img) rawget app "$SERVER_LOCAL_URL$1" '%{http_code} %{content_type} %{size_download} bytes %{time_total}s\n' ;;
   srvlog) ssh "$DEPLOY_HOST" "journalctl -u ${SERVER_UNIT:-mediahub} --since $(printf %q "${2:-1 hour ago}") --no-pager -o cat | grep -F -- $(printf %q "${1:-\"level\"}") | tail -n 200" ;;
   events) adm GET "/admin/events?day=${1:-$(date +%F)}" ;;
-  subs) mp GET /subscribe/ ;;
+  subs) v1 GET /v1/subscriptions; v1 GET /v1/subscriptions/status ;;
   sub) v1 GET "/v1/subscriptions/$1" ;;
-  blacklist) hub GET /hub/blacklist ;;
-  policy) if [ "${1:-get}" = set ]; then hub POST /policy "{\"policy\":$2}"; else hub GET /policy; fi ;;
-  relib) hub POST /hentai/relib "{\"series\":\"$1\",\"names\":[\"${2:-}\"]}" ;;
-  test) hub GET /test ;;
+  blacklist) v1 GET /v1/blacklist ;;
+  policy) case "${1:-get}" in set) v1 POST /v1/policy "{\"policy\":$2}" ;; reset) v1 POST /v1/policy '{"reset":true}' ;; *) v1 GET /v1/policy ;; esac ;;
+  override) if [ -n "${1:-}" ]; then v1 POST /v1/overrides "$1"; else v1 GET /v1/overrides; fi ;;
+  bangumi) v1 POST "/v1/pipeline/$1/bangumi" "{\"id\":$2}" ;;
+  test) v1 GET /v1/system/status ;;
   help|-h|--help) usage 0 ;;
   *) echo "unknown command: $cmd" >&2; usage 1 ;;
 esac

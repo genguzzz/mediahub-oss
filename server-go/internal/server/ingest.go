@@ -2,8 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/adult"
@@ -13,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,7 +24,6 @@ import (
 	"github.com/genguzzz/mediahub-oss/server-go/internal/pipeline"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/policy"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/search"
-	"github.com/genguzzz/mediahub-oss/server-go/internal/tmdb"
 )
 
 func hashParam(r *http.Request) (string, error) {
@@ -334,127 +330,6 @@ func (s *S) ingest(ctx context.Context, magnet, title string, tmdbid int, kind s
 	return map[string]any{"ok": true, "hash": h, "dir": dir, "error": nil, "warnings": warnings}, nil
 }
 
-// autoJob: 自动入库 (one or several works): search each, submit the policy's picks; airing seasons get a subscription.
-type autoJob struct {
-	mu      sync.Mutex
-	ID      string           `json:"job"`
-	Done    bool             `json:"done"`
-	Total   int              `json:"total"`
-	Results []map[string]any `json:"results"`
-	Started int64            `json:"started"`
-}
-
-var autoJobs sync.Map
-
-var autoJobID = regexp.MustCompile(`^[0-9a-f]{8}$`) // a job id (Node: 400 for anything else)
-
-func (s *S) runAuto(job *autoJob, items []autoWork) {
-	ctx := context.Background()
-	for _, w := range items {
-		seasons := []*int{nil}
-		if w.Type == "tv" {
-			seasons = nil
-			list := w.Seasons
-			if len(list) == 0 {
-				if m, err := s.TMDb.Detail(ctx, "tv", w.TmdbID); err == nil {
-					for _, sn := range m.Seasons {
-						if sn.SeasonNumber > 0 {
-							list = append(list, sn.SeasonNumber)
-						}
-					}
-				}
-			}
-			for _, n := range list {
-				n := n
-				seasons = append(seasons, &n)
-			}
-		}
-		for _, sn := range seasons {
-			res := s.autoOne(ctx, w, sn)
-			job.mu.Lock()
-			job.Results = append(job.Results, res)
-			job.mu.Unlock()
-		}
-	}
-	job.mu.Lock()
-	job.Done = true
-	job.mu.Unlock()
-}
-
-type autoWork struct {
-	TmdbID  int    `json:"tmdbid"`
-	Type    string `json:"type"`
-	Seasons []int  `json:"seasons"`
-}
-
-func (s *S) autoOne(ctx context.Context, w autoWork, season *int) map[string]any {
-	out := map[string]any{"tmdbid": w.TmdbID, "type": w.Type, "season": season}
-	m, err := s.TMDb.Detail(ctx, w.Type, w.TmdbID)
-	if err != nil {
-		out["ok"], out["error"] = false, "识别失败："+err.Error()
-		return out
-	}
-	out["title"] = m.Title
-	if w.Type == "tv" && season != nil {
-		aired := s.TMDb.Aired(ctx, w.TmdbID, *season)
-		total := m.SeasonEpisodes()[*season]
-		if total > 0 && len(aired) < total || m.Status == "Returning Series" && *season == maxSeason(m.Seasons) {
-			res, err := s.Subs.Create(ctx, w.TmdbID, "tv", m.Title, m.Year, season, 1)
-			out["ok"], out["action"] = err == nil, "subscribe"
-			if err != nil {
-				out["error"] = err.Error()
-			} else {
-				out["subscription"] = res["id"]
-			}
-			return out
-		}
-	}
-	jid, _, err := s.Search.Start(search.Params{Mode: "smart", TmdbID: w.TmdbID, Type: w.Type, Season: season})
-	if err != nil {
-		out["ok"], out["error"] = false, err.Error()
-		return out
-	}
-	s.Search.Collect(ctx, jid, 90*time.Second, true)
-	items, _, _ := s.Search.Results(jid)
-	black := s.Pipe.Blacklist()
-	var hashes []string
-	for _, it := range items {
-		if !it.Recommended || black[it.ID] != nil || s.Pipe.Get(it.ID) != nil {
-			continue
-		}
-		pick := map[string]any{"by": "auto", "at": time.Now().Unix(), "title": it.Title, "candidates": len(items)}
-		if it.Score != nil {
-			pick["score"], pick["why"] = *it.Score, it.Why
-		}
-		eps := make([]any, 0, len(it.Episodes))
-		for _, e := range it.Episodes {
-			eps = append(eps, e)
-		}
-		h, _, err := s.Pipe.SubmitFor(ctx, m, season, it.Magnet, it.Title, pipeline.Meta{"pick": pick, "episodes": eps})
-		if err != nil {
-			out["error"] = err.Error()
-			continue
-		}
-		hashes = append(hashes, h)
-		if w.Type == "movie" {
-			break
-		}
-	}
-	out["ok"], out["action"], out["hashes"] = len(hashes) > 0, "ingest", hashes
-	if len(hashes) == 0 && out["error"] == nil {
-		out["error"] = "没有符合选片策略的资源"
-	}
-	return out
-}
-
-func maxSeason(xs []tmdb.Season) int {
-	m := 0
-	for _, s := range xs {
-		m = max(m, s.SeasonNumber)
-	}
-	return m
-}
-
 func (s *S) registerPipeline(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/ingest", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var b struct {
@@ -490,51 +365,6 @@ func (s *S) registerPipeline(mux *http.ServeMux) {
 		out, err := s.ingest(r.Context(), b.Magnet, b.Title, b.TmdbID, map[bool]string{true: "movie", false: "tv"}[b.Type == "movie"], b.Season, b.DryRun)
 		slog.Info("ingest", "mod", "server", "tmdbid", b.TmdbID, "season", b.Season, "dry", b.DryRun, "ok", out["ok"])
 		return out, err
-	}))
-	mux.HandleFunc("POST /v1/ingest/auto", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
-		var b struct {
-			Items []autoWork `json:"items"`
-			autoWork
-		}
-		if err := httpx.Body(r, &b); err != nil {
-			return nil, err
-		}
-		items := b.Items
-		if len(items) == 0 && b.TmdbID != 0 {
-			items = []autoWork{b.autoWork}
-		}
-		if len(items) == 0 || len(items) > 20 {
-			return nil, httpx.BadRequest("")
-		}
-		for _, it := range items {
-			if it.TmdbID <= 0 || (it.Type != "movie" && it.Type != "tv") {
-				return nil, httpx.BadRequest("")
-			}
-		}
-		if err := s.Pipe.Ready(); err != nil {
-			return map[string]any{"ok": false, "error": err.Error()}, nil
-		}
-		buf := make([]byte, 4)
-		_, _ = rand.Read(buf)
-		job := &autoJob{ID: hex.EncodeToString(buf), Total: len(items), Results: []map[string]any{}, Started: time.Now().Unix()}
-		autoJobs.Store(job.ID, job)
-		go s.runAuto(job, items)
-		slog.Info("ingest auto", "mod", "server", "count", len(items), "job", job.ID)
-		return map[string]any{"ok": true, "job": job.ID}, nil
-	}))
-	mux.HandleFunc("GET /v1/ingest/auto/{job}", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
-		id := r.PathValue("job")
-		if !autoJobID.MatchString(id) {
-			return nil, httpx.BadRequest("")
-		}
-		v, ok := autoJobs.Load(id)
-		if !ok {
-			return map[string]any{"ok": false, "error": "作业不存在"}, nil
-		}
-		job := v.(*autoJob)
-		job.mu.Lock()
-		defer job.mu.Unlock()
-		return map[string]any{"ok": true, "job": job.ID, "done": job.Done, "total": job.Total, "results": job.Results, "started": job.Started}, nil
 	}))
 
 	mux.HandleFunc("GET /v1/pipeline", j(func(w http.ResponseWriter, r *http.Request) (any, error) {

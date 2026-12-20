@@ -178,6 +178,7 @@ func (s *S) systemStatus(w http.ResponseWriter, r *http.Request) (any, error) {
 			var v map[string]any
 			return httpx.GetJSON(ctx, base+"/", nil, 5*time.Second, &v)
 		}},
+		{"通知（Telegram）", s.Notify.Configured(), "NOTIFY_TELEGRAM_TOKEN + NOTIFY_TELEGRAM_CHAT", s.Notify.Check},
 	}
 	deps := make([]depStatus, len(checks))
 	var wg sync.WaitGroup

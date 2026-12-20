@@ -79,6 +79,7 @@ Emby、OpenList、go-emby2openlist、网关、qBittorrent、Prowlarr、FlareSolv
   - 账号：`ADMIN_USERS`、`EMBY_USER_TEMPLATE`、`SESSION_DAYS`、`COOKIE_INSECURE`、`TRUST_PROXY`。
   - 在线字幕：`ASSRT_TOKEN`。
   - AV / 里番：`MDC_URL`、`BANGUMI_TOKEN`、`HENTAI_AUTO`。
+  - 通知：`NOTIFY_TELEGRAM_TOKEN`、`NOTIFY_TELEGRAM_CHAT`（填 MoviePilot「服务通知群」渠道用的那个 bot 和群），可选 `NOTIFY_PROXY`；自动补字幕 `AUTO_SUBS`（默认开）。
   - 插件配置里的值改成了环境变量：`COOKIE_115`、`PROXY_115`、`QB_*`、`BUFFER_*`、`PROWLARR_*`。
 - **用主机网络运行时**（`network_mode: host`），服务名解析不了，每个 `*_URL` 都要写本机能访问的地址。`FLARESOLVERR_URL` 没有默认值。
 - **`OPENLIST_PUBLIC`**：写进 strm 的地址，必须是客户端能打开的网关地址（见上一节）。
@@ -90,17 +91,16 @@ Emby、OpenList、go-emby2openlist、网关、qBittorrent、Prowlarr、FlareSolv
 2. **在新服务上检查**：在网页端浏览、播放，入库一部片，跑一次健康检查。
 3. **导入旧插件的里番状态**：`POST /v1/hentai/import`，内容是插件数据里的 `hentai.downloaded` 和 `hentai_catalog.series`。这样已有系列不用重新识别，追更目录也带过来。
 4. **把 App 指过来**：App 的后端地址指向新服务（或者把旧域名反代过来）。App 不用重新编译。
-5. **停掉旧系统**：停掉 Node 后端和 MoviePilot，再打开新服务上的后台任务：`HENTAI_AUTO=1`，需要的话再开 `AUTO_SUBSCRIBE`。
+5. **停掉旧系统**：停掉 Node 后端和 MoviePilot，再打开新服务上的后台任务：`HENTAI_AUTO=1`，需要的话再开 `AUTO_SUBSCRIBE`。通知在并行期间也先别配：两边会各发一遍。
    - 两边同时运行时不要打开这些后台任务。新旧会各自下载同样的东西，造成重复。
    - 新服务只处理自己创建的任务，不会去动旧插件写的文件，所以并行期间是安全的。也因此并行期间 `/v1/offline` 的 `dir` / `ours` 和健康检查里带「任务」按钮的行（`task`）只对新服务自己的任务有值，旧插件的任务在这里显示为 `dir: null`、`ours: false`。
 
 ## 还没移植
 
-- **插件维护接口**（没有 App 界面）：`/rename_folder`、`/anime/tmdb_renumber`、`/batch`、`/task_meta`、`/override`、`/policy`。选片策略改用 `POLICY` 或 `settings.policy`。
-- **自动补字幕**（sub_share）。在线字幕搜索和字幕安装已经有了。
-- **合并季、绝对集号换算的全部细节**：目前只处理了季中途开播时的集数偏移。
+插件的每一项功能和现在由谁做，见 [moviepilot-removal.md](../server-go/docs/moviepilot-removal.md)「Plugin features」。后来补上的：通知（Telegram，和插件经 MoviePilot 发到的是同一个群）、自动补字幕、合并季与绝对集号换算、自动入库的批量规则和返回格式、`/v1/policy`、`/v1/overrides`、`/v1/pipeline/{hash}/meta`。
 
-这些接口返回 501 和中文说明，App 里对应功能会显示错误，不会崩溃。
+- **故意不移植**：一次性迁移工具 `/rename_folder`、`/anime/tmdb_renumber`；没有 App 界面的修复工具 `/hentai/relib`、`/hentai/scan`；诊断接口。
+- AI 助手（经 agentd）、UGC（B 站、YouTube）、豆瓣相关推荐与豆瓣榜单、字幕安装也已移植，App 用到的接口都不再返回 501。
 
 ## 测试
 

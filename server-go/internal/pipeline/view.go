@@ -238,11 +238,9 @@ func (p *Pipeline) List(ctx context.Context, limit int, live bool) map[string]an
 			}
 		}
 		m := t.Meta
-		off := m.IntOr("ep_offset", 0)
-		eps := []int{}
-		for _, e := range m.Ints("episodes") {
-			eps = append(eps, e+off)
-		}
+		// meta.episodes is in library (TMDb) numbering already: subscriptions and merged-season picks convert
+		// before submitting (the plugin stored the release's own numbers and added ep_offset here)
+		eps := append([]int{}, m.Ints("episodes")...)
 		sort.Ints(eps)
 		title := m.Str("title")
 		if title == "" {
