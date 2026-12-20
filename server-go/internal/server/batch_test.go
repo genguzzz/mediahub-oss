@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -135,6 +136,23 @@ func TestAutoIngestKeepsExistingSubscription(t *testing.T) {
 	s1 := j["results"].([]any)[0].(map[string]any)["seasons"].([]any)[0].(map[string]any)
 	if !strings.HasPrefix(s1["action"].(string), "已有订阅 #") || len(s.Subs.List()) != 1 {
 		t.Fatalf("action %v; subscriptions %v", s1["action"], s.Subs.List())
+	}
+}
+
+// Emby failing: the season is reported as unreadable and nothing is downloaded (an empty library would mean
+// re-downloading the whole season).
+func TestAutoIngestEmbyError(t *testing.T) {
+	s, mux, w := flowServer(t)
+	down := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) { rw.WriteHeader(500) }))
+	t.Cleanup(down.Close)
+	s.Emby = emby.New(down.URL, "key", "", "", s.Cfg.EmbyLibRoot)
+	w.AddTV(705, "Emby Down", "Emby Down", ago(400), map[int]int{1: 4})
+	w.AddRelease(testfake.Release{Title: "Emby.Down.S01.1080p.WEB-DL.H265-GRP", Hash: strings.Repeat("c", 40), Size: 8e9})
+	_, m := call(t, mux, "POST", "/v1/ingest/auto", `{"tmdbid":705,"type":"tv"}`)
+	j := waitJob(t, mux, m["job"].(string))
+	s1 := j["results"].([]any)[0].(map[string]any)["seasons"].([]any)[0].(map[string]any)
+	if !strings.HasPrefix(s1["action"].(string), "未能读取 Emby") || s.Pipe.Get(strings.Repeat("c", 40)) != nil {
+		t.Fatalf("action %v", s1["action"])
 	}
 }
 

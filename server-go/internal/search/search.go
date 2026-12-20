@@ -124,7 +124,7 @@ type Deps struct {
 	TMDb     *tmdb.Client
 	Policy   func() *policy.Policy
 	// Have: episodes of the season already in Emby (tv), or {1} for a movie in the library.
-	Have  func(ctx context.Context, m *tmdb.Media, season int) map[int]bool
+	Have  func(ctx context.Context, m *tmdb.Media, season int) (map[int]bool, error)
 	Adult func() bool
 }
 
@@ -395,7 +395,8 @@ func (e *Engine) setup(ctx context.Context, j *Job) error {
 			season = *j.season
 		}
 		if e.d.Have != nil {
-			h := e.d.Have(ctx, m, season)
+			// an Emby error (logged by Have) only leaves the 「已有」 counts empty; the results are still shown
+			h, _ := e.d.Have(ctx, m, season)
 			j.mu.Lock()
 			j.have = h
 			j.mu.Unlock()

@@ -245,11 +245,13 @@ func (s *S) batchWork(ctx context.Context, job *autoJob, rec *workRec) {
 			seasons = append(seasons, &n)
 		}
 	}
-	// the seasons this run downloads (not complete yet): a multi-season pack covering only those is not marked down
+	// the seasons this run downloads (not complete yet): a multi-season pack covering only those is not marked down;
+	// a season whose Emby state cannot be read is not downloaded (batchSeason reports it)
 	var todo []int
 	if !movie {
 		for _, sn := range seasons {
-			if job.Replace || len(s.have(ctx, m, *sn)) < max(1, len(s.TMDb.Aired(ctx, m.TmdbID, *sn))) {
+			have, err := s.have(ctx, m, *sn)
+			if err == nil && (job.Replace || len(have) < max(1, len(s.TMDb.Aired(ctx, m.TmdbID, *sn)))) {
 				todo = append(todo, *sn)
 			}
 		}
@@ -304,14 +306,15 @@ func (s *S) airing(ctx context.Context, m *tmdb.Media, season int) bool {
 func (s *S) batchSeason(ctx context.Context, job *autoJob, m *tmdb.Media, sn *int, sr *seasonRec, sibs []string, todo []int) {
 	movie := m.Kind() == "movie"
 	set := func(fn func()) { job.mu.Lock(); fn(); job.mu.Unlock() }
+	have, err := s.have(ctx, m, derefInt(sn))
+	if err != nil {
+		set(func() { sr.Action = err.Error() + "，没有下载" })
+		return
+	}
 	var want []int
-	have := map[int]bool{}
 	airing := false
-	if movie {
-		have = s.have(ctx, m, 0)
-	} else {
+	if !movie {
 		want = s.TMDb.Aired(ctx, m.TmdbID, *sn)
-		have = s.have(ctx, m, *sn)
 		airing = s.airing(ctx, m, *sn)
 	}
 	nHave := 0
