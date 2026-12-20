@@ -13,6 +13,7 @@ The two plugins:
 |---|---|
 | `MP_URL`, `MP_API_KEY`, the Node server's `mp()` / `mpRaw()` (`server/src/mp.ts`) | None needed: no code calls MoviePilot. The keys are gone from `server-go` config. |
 | TMDb through MP (`/media/search`, `/media/{id}`, seasons, person, discover, recommendations) and the plugin's `/hub/tmdb/*` | `internal/tmdb` (TMDb v3, `TMDB_API_KEY`), answers in the shape the app expects |
+| Douban through MP (`/recommend/douban_*` for 发现 → 豆瓣, `/douban/recommend/{id}` for related works) | `internal/douban`: Douban's mobile API (m.douban.com/rexxar, egress source `douban`), same section keys and item shape |
 | MP's title recognition (`MetaInfo`) | `indexer.ParseTitle`, `policy` (seasons, episodes, group, resolution) |
 | Smart search = MP `search_by_id` + the plugin's SearchSources hook | `internal/search` smart mode: TMDb names → `policy.Queries` → Prowlarr indexers (+ Nyaa / AnimeTosho / Mikan for anime), identity and season checks, `policy.Pick` |
 | MP download event + `policy.veto` cancelling vetoed picks | The pick happens before submit (`search` / `subscribe`); `pipeline.Submit` sends only the chosen release |

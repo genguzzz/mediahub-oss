@@ -672,7 +672,11 @@ func (s *S) registerMedia(mux *http.ServeMux) {
 		out := []map[string]any{}
 		for _, id := range discoverOrder {
 			d := discover[id]
-			out = append(out, map[string]any{"id": id, "title": d.title, "group": "tmdb", "ranked": d.ranked})
+			group := "tmdb"
+			if d.douban {
+				group = "douban"
+			}
+			out = append(out, map[string]any{"id": id, "title": d.title, "group": group, "ranked": d.ranked})
 		}
 		return map[string]any{"sections": out}, nil
 	}))
@@ -699,6 +703,9 @@ func (s *S) registerMedia(mux *http.ServeMux) {
 		items, err := cache.Remember(fmt.Sprintf("disc:%s:%d", id, page), 30*time.Minute, func() ([]map[string]any, error) {
 			if id == "bangumi" {
 				return s.bangumiCalendar(r.Context())
+			}
+			if d.douban {
+				return s.doubanSection(context.WithoutCancel(r.Context()), d, page)
 			}
 			v := url.Values{"page": {strconv.Itoa(page)}}
 			for k, x := range d.query {
@@ -740,9 +747,11 @@ type section struct {
 	query             map[string]string
 	ranked            bool
 	max               int
+	douban            bool // a Douban list (group "douban" in 发现); path is the rexxar list
 }
 
-var discoverOrder = []string{"trending", "bangumi", "tvs", "movies", "top_movies", "top_tvs", "top_anime"}
+var discoverOrder = []string{"trending", "bangumi", "tvs", "movies", "top_movies", "top_tvs", "top_anime",
+	"douban_top250", "douban_weekly_cn", "douban_weekly_global", "douban_top_movies", "douban_tv", "douban_movie", "douban_anime", "douban_showing"}
 
 var discover = map[string]section{
 	"trending":   {path: "/trending/all/week", title: "本周趋势"},
@@ -752,6 +761,15 @@ var discover = map[string]section{
 	"top_movies": {path: "/discover/movie", title: "高分电影", kind: "movie", ranked: true, query: map[string]string{"sort_by": "vote_average.desc", "vote_count.gte": "3000"}},
 	"top_tvs":    {path: "/discover/tv", title: "高分剧集", kind: "tv", ranked: true, query: map[string]string{"sort_by": "vote_average.desc", "vote_count.gte": "1500"}},
 	"top_anime":  {path: "/discover/tv", title: "高分动画", kind: "tv", ranked: true, query: map[string]string{"with_genres": "16", "sort_by": "vote_average.desc", "vote_count.gte": "500"}},
+	// Douban: the lists MoviePilot's /recommend/douban_* read, asked of rexxar directly (Top250 = 9 pages of 30)
+	"douban_top250":        {douban: true, path: "subject_collection/movie_top250/items", title: "豆瓣电影 Top250", ranked: true, max: 9},
+	"douban_weekly_cn":     {douban: true, path: "subject_collection/tv_chinese_best_weekly/items", title: "华语口碑剧集榜", ranked: true, max: 1},
+	"douban_weekly_global": {douban: true, path: "subject_collection/tv_global_best_weekly/items", title: "全球口碑剧集榜", ranked: true, max: 1},
+	"douban_top_movies":    {douban: true, path: "movie/recommend", title: "豆瓣高分电影", ranked: true, query: map[string]string{"sort": "S"}},
+	"douban_tv":            {douban: true, path: "subject_collection/tv_hot/items", title: "热门剧集"},
+	"douban_movie":         {douban: true, path: "subject_collection/movie_hot_gaia/items", title: "热门电影"},
+	"douban_anime":         {douban: true, path: "subject_collection/tv_animation/items", title: "热门动画"},
+	"douban_showing":       {douban: true, path: "subject_collection/movie_showing/items", title: "正在上映"},
 }
 
 // bgmDay is one weekday of Bangumi's airing calendar.
