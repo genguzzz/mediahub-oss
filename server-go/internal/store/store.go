@@ -136,10 +136,15 @@ type Event struct {
 const eventsPerKey = 60
 
 func (s *Store) AddEvent(key, step, level, msg string) {
+	s.AddEventAt(key, time.Now().Unix(), step, level, msg)
+}
+
+// AddEventAt records an event with its own time (imports keep the original times).
+func (s *Store) AddEventAt(key string, at int64, step, level, msg string) {
 	if len([]rune(msg)) > 300 {
 		msg = string([]rune(msg)[:300])
 	}
-	_, _ = s.db.Exec(`INSERT INTO events (key, at, step, level, msg) VALUES (?,?,?,?,?)`, key, time.Now().Unix(), step, level, msg)
+	_, _ = s.db.Exec(`INSERT INTO events (key, at, step, level, msg) VALUES (?,?,?,?,?)`, key, at, step, level, msg)
 	_, _ = s.db.Exec(`DELETE FROM events WHERE key=? AND id NOT IN (SELECT id FROM events WHERE key=? ORDER BY id DESC LIMIT ?)`, key, key, eventsPerKey)
 }
 

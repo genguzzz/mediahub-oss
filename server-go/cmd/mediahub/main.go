@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"github.com/genguzzz/mediahub-oss/server-go/internal/config"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/emby"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/httpx"
+	"github.com/genguzzz/mediahub-oss/server-go/internal/migrate"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/server"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/store"
 )
@@ -49,6 +51,10 @@ func main() {
 		os.Exit(1)
 	}
 	defer st.Close()
+	if len(os.Args) == 3 && os.Args[1] == "import-plugin" {
+		// one-off: move the MoviePilot plugin's state in (docs/GO_SERVER.md, 怎么切换); run with the server stopped
+		os.Exit(importPlugin(st, os.Args[2]))
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -73,6 +79,27 @@ func main() {
 		slog.Error("listen", "err", err)
 		os.Exit(1)
 	}
+}
+
+func importPlugin(st *store.Store, path string) int {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		slog.Error("import-plugin", "err", err)
+		return 1
+	}
+	var d migrate.Dump
+	if err := json.Unmarshal(b, &d); err != nil {
+		slog.Error("import-plugin: not a dump", "err", err)
+		return 1
+	}
+	r, err := migrate.Plugin(st, &d)
+	out, _ := json.MarshalIndent(r, "", "  ")
+	os.Stdout.Write(append(out, '\n'))
+	if err != nil {
+		slog.Error("import-plugin", "err", err)
+		return 1
+	}
+	return 0
 }
 
 var ridOK = regexp.MustCompile(`^[\w-]{6,64}$`)
