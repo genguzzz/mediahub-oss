@@ -322,12 +322,15 @@ func (m *Manager) SearchNow(ctx context.Context, id int) (int, error) {
 			continue
 		}
 		var eps []int
+		courRelative := false
 		if s.Type == "tv" {
 			for _, e := range it.LibEpisodes() {
-				// a subscription starting mid-season (a later cour TMDb merged into one season): releases number
-				// the cour from 1, so an episode below the start is cour-relative (ep_offset shifts the strm too)
+				// a subscription starting mid-season (a later cour TMDb merged into one season): an episode below
+				// the start is cour-relative (ep_offset shifts the strm too); one at or above it is already in
+				// TMDb's numbering and keeps it
 				if s.Start > 1 && e < s.Start && it.EpOffset == 0 && len(it.SeasonStarts) == 0 {
 					e += s.Start - 1
+					courRelative = true
 				}
 				if need[e] {
 					eps = append(eps, e)
@@ -350,7 +353,7 @@ func (m *Manager) SearchNow(ctx context.Context, id int) (int, error) {
 			for k, v := range it.IngestMeta(s.Season, md.MergedSeason()) {
 				extra[k] = v // a 「第N季」 release mapped into TMDb's merged season
 			}
-			if _, ok := extra["ep_offset"]; !ok && s.Start > 1 {
+			if _, ok := extra["ep_offset"]; !ok && s.Start > 1 && (courRelative || len(it.LibEpisodes()) == 0) {
 				extra["ep_offset"] = s.Start - 1
 			}
 		}

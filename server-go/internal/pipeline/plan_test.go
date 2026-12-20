@@ -67,6 +67,38 @@ func TestMergedSeasonOffset(t *testing.T) {
 	}
 }
 
+// A pack in the publisher's own absolute numbers ([26]-[37] where TMDb's cour starts at 25) shifts to off0+1; a
+// single episode above the offset is already in TMDb numbering and keeps its number.
+func TestEpOffsetShiftOnlyForPacks(t *testing.T) {
+	for _, c := range []struct {
+		files []string
+		want  []string
+	}{
+		{[]string{"Merged Dogs - 26.mkv", "Merged Dogs - 27.mkv", "Merged Dogs - 37.mkv"}, []string{"S01E25", "S01E26", "S01E36"}},
+		{[]string{"Merged Dogs - 27.mkv"}, []string{"S01E27"}},
+	} {
+		p, w := newFlow(t)
+		ctx := context.Background()
+		one := 1
+		h, _, err := p.SubmitFor(ctx, mergedShow(), &one, "magnet:?xt=urn:btih:"+hashA, "Merged Dogs", Meta{"ep_offset": 24})
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := map[string][]byte{}
+		for _, f := range c.files {
+			files[f] = vid(4096)
+		}
+		w.Finish115(hashA, "Merged Dogs", files)
+		p.Run(ctx)
+		if got := p.Get(h); got.Status != "done" {
+			t.Fatalf("status %s (%s)", got.Status, got.FailReason)
+		}
+		for _, e := range c.want {
+			strmOf(t, w, "/library/动漫/Merged Dogs (2016) [tmdbid=77]/Season 1/Merged Dogs "+e+".strm")
+		}
+	}
+}
+
 // A multi-season pack into a merged season: season_starts by the file's subfolder (S2 episode 1 → 13).
 func TestMergedSeasonStarts(t *testing.T) {
 	p, w := newFlow(t)
