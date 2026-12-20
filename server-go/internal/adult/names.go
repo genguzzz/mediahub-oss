@@ -52,7 +52,7 @@ const (
 var epRx = []string{
 	`^\[\d+\]\[\d+\]\[.+?\]\s*(.+?)\s+第(\d+)話`,
 	`^\[\d+\]\[\d+\]\[.+?\]\s*(.+?)(?:\s*\[|\s*$)`,
-	`^\[.+?\]\s*(?:[^/\[]*?/\s*)?(.+?)\s*-\s*(\d+)\s*(?:\[|v\d|$)`,
+	`^\[.+?\]\s*(?:[^/\[]*?/\s*)?(.+?)\s*-\s*(\d+)\s*(?:\[|\(|v\d|$)`,
 	`^\[.+?\]\s*(.+?)\s+第[〇一二三四五六七八九十]{1,3}[話巻]`, // [KyokuSai] 勇者姫ミリア 第三話 …
 	`^\[.+?\]\s*(.+?)(?:\s*\[|\s*$)`,
 	`^(.+?)\s+第(\d+)話`,
@@ -175,7 +175,7 @@ func tern[T any](c bool, a, b T) T {
 
 // ParseRelease: a sukebei 里番 release title → (series, episode); "" when it is not a 里番 release.
 func ParseRelease(raw string) (string, int) {
-	raw = strings.TrimSpace(raw)
+	raw = trimVideoExt(raw)
 	if policy.Match(`^\(同人|^\(C\d`, raw) || policy.Match(junkRx, raw) || Rejected(raw, false) {
 		return "", 0
 	}
@@ -197,12 +197,18 @@ func ParseRelease(raw string) (string, int) {
 	return "", 0
 }
 
+// trimVideoExt: a file name used as a title (115 task names, buffer files) parses like its release title.
+func trimVideoExt(raw string) string {
+	return strings.TrimSpace(policy.Replace(`(?i)\.(mkv|mp4|avi|ts|wmv|m4v)$`, strings.TrimSpace(raw), ""))
+}
+
 // SeriesNames: release title → (series, other names worth a Bangumi search).
 // 「[AmateurSubs] Kyonyuu ga … Tsuma 01-02 (English subs) [DVDRip 576p] (巨乳が2人…妻 )」
 // → ('Kyonyuu ga … Tsuma', ['巨乳が2人…妻']): group, specs, episode range and subtitle notes go; the Japanese name in
 // brackets is kept apart.
 func SeriesNames(raw string) (string, []string) {
-	t := strings.TrimSpace(raw)
+	raw = trimVideoExt(raw)
+	t := raw
 	var alts []string
 	// 「罗马音 (日文名…)」: from the first bracket holding Japanese on, the rest is the Japanese name (which may hold
 	// brackets itself: 「あの女（ひと）と」)

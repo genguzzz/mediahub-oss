@@ -94,3 +94,14 @@ func TestSeriesNamesJapaneseNameEndsAtItsBracket(t *testing.T) {
 		t.Errorf("nested → %q", alts)
 	}
 }
+
+// A file name as the title (115 task name) parses like the release title.
+func TestFileNameTitle(t *testing.T) {
+	f := "[Emotion] Sare Tsuma wa Ubawaretai - 02 (DVD 720x480 h264 AC3) [B4B726C6].mkv"
+	if s, ep := ParseRelease(f); s != "Sare Tsuma wa Ubawaretai" || ep != 2 {
+		t.Errorf("ParseRelease → %q %d", s, ep)
+	}
+	if s, _ := SeriesNames(f); s != "Sare Tsuma wa Ubawaretai" {
+		t.Errorf("SeriesNames → %q", s)
+	}
+}
