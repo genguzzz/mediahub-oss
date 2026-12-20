@@ -42,8 +42,8 @@ type Identity struct {
 
 // Report: what was written and what was left out (with the reason), per collection.
 type Report struct {
-	Tasks, Events, Blacklist, Ended, Subs, Hentai, Catalog int
-	Skipped                                                []string
+	Tasks, Events, Blacklist, Ended, Subs, Hentai, Catalog, Overrides int
+	Skipped                                                           []string
 }
 
 // Plugin writes the dump into st. Records already in st under the same key are replaced: the plugin is the source of
@@ -68,6 +68,9 @@ func Plugin(st *store.Store, d *Dump) (*Report, error) {
 	if err := hentai(st, d, r); err != nil {
 		return r, err
 	}
+	if err := overrides(st, d, r); err != nil {
+		return r, err
+	}
 	return r, nil
 }
 
@@ -77,6 +80,11 @@ func tasks(st *store.Store, d *Dump, r *Report) error {
 		return fmt.Errorf("tasks: %w", err)
 	}
 	for h, raw := range all {
+		raw, err := normaliseTask(raw)
+		if err != nil {
+			r.Skipped = append(r.Skipped, fmt.Sprintf("任务 %s：%v", h, err))
+			continue
+		}
 		var t pipeline.Task
 		if err := json.Unmarshal(raw, &t); err != nil {
 			r.Skipped = append(r.Skipped, fmt.Sprintf("任务 %s：%v", h, err))
@@ -96,6 +104,39 @@ func tasks(st *store.Store, d *Dump, r *Report) error {
 		r.Tasks++
 	}
 	return nil
+}
+
+// normaliseTask turns the plugin's task shape into this server's where they differ:
+//   - buffer.uploading / uploaded: {name: {"since": ts}} → {name: ts}
+//   - meta.episodes: the plugin kept the release's own numbers and added meta.ep_offset when showing them; here
+//     meta.episodes is library numbering (ep_offset stays, the strm step still needs it for the files)
+func normaliseTask(raw json.RawMessage) (json.RawMessage, error) {
+	var t map[string]any
+	if err := json.Unmarshal(raw, &t); err != nil {
+		return nil, err
+	}
+	if b, _ := t["buffer"].(map[string]any); b != nil {
+		for _, k := range []string{"uploading", "uploaded"} {
+			if m, _ := b[k].(map[string]any); m != nil {
+				for name, v := range m {
+					if o, ok := v.(map[string]any); ok {
+						m[name] = o["since"]
+					}
+				}
+			}
+		}
+	}
+	if m, _ := t["meta"].(map[string]any); m != nil {
+		off, _ := m["ep_offset"].(float64)
+		if eps, ok := m["episodes"].([]any); ok && off > 0 {
+			for i, e := range eps {
+				if n, ok := e.(float64); ok {
+					eps[i] = n + off
+				}
+			}
+		}
+	}
+	return json.Marshal(t)
 }
 
 // events: the plugin keeps [at, step, level, msg] per task hash.
@@ -244,6 +285,13 @@ func subs(st *store.Store, d *Dump, r *Report) error {
 				s["note"] = note
 			}
 		}
+		var have struct {
+			TmdbID int `json:"tmdbid"`
+		}
+		if st.Get("subs", strconv.Itoa(id), &have) == nil && have.TmdbID != ident.TmdbID {
+			// a subscription made on this server already uses the id: refuse rather than replace it
+			return fmt.Errorf("订阅 %d 已被本服务的另一个订阅（TMDb %d）占用，没有导入；先处理冲突再导入", id, have.TmdbID)
+		}
 		if err := st.Put("subs", strconv.Itoa(id), s); err != nil {
 			return err
 		}
@@ -276,6 +324,9 @@ func hentai(st *store.Store, d *Dump, r *Report) error {
 			r.Skipped = append(r.Skipped, fmt.Sprintf("里番 %s：%v", k, err))
 			continue
 		}
+		if sr.Lib == "" {
+			sr.Lib = sr.Folder
+		}
 		if err := st.Put("hentai", k, &sr); err != nil {
 			return err
 		}
@@ -287,6 +338,20 @@ func hentai(st *store.Store, d *Dump, r *Report) error {
 	}
 	if err := unmarshal(d.PluginData["hentai_catalog"], &cat); err != nil {
 		return fmt.Errorf("hentai_catalog: %w", err)
+	}
+	// merge into what this server already follows (plugin entries win on the same title)
+	var cur struct {
+		Series []adult.CatalogEntry `json:"series"`
+	}
+	_ = st.Get("settings", "hentai_catalog", &cur)
+	seen := map[string]bool{}
+	for _, e := range cat.Series {
+		seen[e.Title] = true
+	}
+	for _, e := range cur.Series {
+		if !seen[e.Title] {
+			cat.Series = append(cat.Series, e)
+		}
 	}
 	if len(h.Seen) > 4000 {
 		h.Seen = h.Seen[len(h.Seen)-4000:]
@@ -316,6 +381,22 @@ func bangumiIDs(d *Dump) map[string]Identity {
 		out[k] = v
 	}
 	return out
+}
+
+// overrides: plugin keys "tmdbid|season" with season "None" for a movie → "tmdbid|".
+func overrides(st *store.Store, d *Dump, r *Report) error {
+	var all map[string]json.RawMessage
+	if err := unmarshal(d.PluginData["overrides"], &all); err != nil {
+		return fmt.Errorf("overrides: %w", err)
+	}
+	for k, raw := range all {
+		k = strings.TrimSuffix(k, "None")
+		if err := st.Put("overrides", k, raw); err != nil {
+			return err
+		}
+		r.Overrides++
+	}
+	return nil
 }
 
 func identities(d *Dump) map[int]Identity {

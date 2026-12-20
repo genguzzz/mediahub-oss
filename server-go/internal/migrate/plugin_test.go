@@ -14,12 +14,15 @@ const dump = `{
  "plugindata": {
   "tasks": {"347827C10A44A30D6333194A17D768B117E15245": {"dir": "/115/Emby/里番/X/Season 1", "title": "X", "url": "magnet:?xt=urn:btih:347827c1", "added": 1797789261,
      "status": "done", "meta": {"kind": "hentai", "series": "X", "lib": "X [bangumiid=1]"}, "ts": {"submitted": 1797789261}, "percent": 99, "size": 2.1e8, "emby": 1797790365},
-   "bad": {"added": "yesterday"}},
+   "bad": {"added": "yesterday"},
+   "aaaa000000000000000000000000000000000000": {"dir": "/d", "title": "B", "url": "u", "added": 1, "status": "buffer", "meta": {"episodes": [1, 2], "ep_offset": 40},
+     "ts": {}, "buffer": {"since": 5, "reason": "r", "uploaded": {"a.mkv": 6}, "uploading": {"b.mkv": {"since": 7}}}}},
   "events": {"347827c10a44a30d6333194a17d768b117e15245": [[1797789268, "select", "info", "手动选择"], [1797789280, "offline", "warn", "115 离线列表里暂时找不到"]]},
   "blacklist": {"8ffe52b1f29acce3ad35f6c8c84a05824f4e2cfa": {"at": 1793286012, "reason": "手动换资源", "title": "t", "dir": "/d"}},
   "ended_subs": {"themoviedb:283938:1": {"at": 1, "how": "删除", "name": "学生会也有洞！"}, "bangumi:624085:1": {"at": 2, "how": "完成", "name": "倪亚"}, "bangumi:9:1": {"at": 3, "how": "完成", "name": "?"}},
   "hentai": {"downloaded": {"X": {"folder": "X", "lib": "X [bangumiid=1]", "season": 1, "episodes": {"1": {"hash": "h", "title": "t", "added": 5}}, "added": 4,
      "bgm": {"id": 1, "name": "エックス", "name_cn": "叉"}, "names": ["エックス"]}}, "last_rss": 10, "last_search": 11, "seen_hashes": ["a"]},
+  "overrides": {"30984|1": {"merged_season": 2, "ep_offset": 40}, "78102|None": {"merged_season": 2}},
   "hentai_catalog": {"series": [{"title": "オナホ", "cn_title": "c", "episodes": [1], "source": "top_rated"}], "updated": "2026-12-01"}
  },
  "subscribe": [
@@ -47,12 +50,23 @@ func TestImportPluginDump(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Tasks != 1 || r.Events != 2 || r.Blacklist != 1 || r.Ended != 3 || r.Subs != 4 || r.Hentai != 1 || r.Catalog != 1 || len(r.Skipped) != 1 {
+	if r.Tasks != 2 || r.Overrides != 2 || r.Events != 2 || r.Blacklist != 1 || r.Ended != 3 || r.Subs != 4 || r.Hentai != 1 || r.Catalog != 1 || len(r.Skipped) != 1 {
 		t.Fatalf("report %+v", r)
 	}
 	var tk pipeline.Task
 	if err := st.Get("tasks", "347827c10a44a30d6333194a17d768b117e15245", &tk); err != nil || tk.Status != "done" || tk.Meta.Str("lib") != "X [bangumiid=1]" || tk.Emby == 0 {
 		t.Fatalf("task %+v %v", tk, err)
+	}
+	var bt pipeline.Task
+	if err := st.Get("tasks", "aaaa000000000000000000000000000000000000", &bt); err != nil || bt.Buffer.Uploading["b.mkv"] != 7 || bt.Buffer.Uploaded["a.mkv"] != 6 {
+		t.Fatalf("buffer task %+v %v", bt.Buffer, err)
+	}
+	if eps := bt.Meta.Ints("episodes"); len(eps) != 2 || eps[0] != 41 || bt.Meta["ep_offset"] != 40.0 {
+		t.Fatalf("episodes in library numbering %v", bt.Meta)
+	}
+	var ov map[string]any
+	if st.Get("overrides", "78102|", &ov) != nil || st.Get("overrides", "30984|1", &ov) != nil || ov["ep_offset"] != 40.0 {
+		t.Fatalf("overrides %v", ov)
 	}
 	if ev := st.Events("347827c10a44a30d6333194a17d768b117e15245"); len(ev) != 2 || ev[0].At != 1797789268 {
 		t.Fatalf("events %+v", ev)

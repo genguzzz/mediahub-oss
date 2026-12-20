@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -52,7 +53,13 @@ func main() {
 	}
 	defer st.Close()
 	if len(os.Args) == 3 && os.Args[1] == "import-plugin" {
-		// one-off: move the MoviePilot plugin's state in (docs/GO_SERVER.md, 怎么切换); run with the server stopped
+		// one-off: move the MoviePilot plugin's state in (docs/GO_SERVER.md, 怎么切换); the server must be stopped,
+		// or its pipeline round would write the same records at the same time
+		if c, err := net.DialTimeout("tcp", cfg.Host+":"+cfg.Port, time.Second); err == nil {
+			c.Close()
+			slog.Error("import-plugin: the server is running on this data; stop it first", "addr", cfg.Host+":"+cfg.Port)
+			os.Exit(1)
+		}
 		os.Exit(importPlugin(st, os.Args[2]))
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

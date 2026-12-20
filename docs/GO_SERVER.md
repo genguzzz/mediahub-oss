@@ -89,7 +89,12 @@ Emby、OpenList、go-emby2openlist、网关、qBittorrent、Prowlarr、FlareSolv
 
 1. **和旧系统并行部署**：用 `server-go/Dockerfile` 构建，配好环境变量，起在另一个端口和域名上。新旧共用同一个 115、OpenList、Emby 和媒体库目录。
 2. **在新服务上检查**：在网页端浏览、播放，入库一部片，跑一次健康检查。
-3. **导入旧插件的里番状态**：`POST /v1/hentai/import`，内容是插件数据里的 `hentai.downloaded` 和 `hentai_catalog.series`。这样已有系列不用重新识别，追更目录也带过来。
+3. **导入插件和 MoviePilot 的状态**（切换当天，停掉 MoviePilot 和新服务之后做一次）：
+   - 在 MoviePilot 那台机器上导出一个 JSON：`plugindata` 表里 `plugin_id = Prowlarr115` 的全部键（`tasks`、`events`、`blacklist`、`ended_subs`、`hentai`、`hentai_catalog`、`overrides`…）放进 `plugindata`；`subscribe` 表每一行放进 `subscribe`；插件 `/sub_identity` 的 `items` 放进 `identity`；插件也没对上 TMDb 的 Bangumi 订阅，手工核对后写进 `bangumi`（`{"<Bangumi ID>": {tmdbid, season, offset}}`）。
+   - 用新服务的镜像跑 `mediahub import-plugin <dump.json>`（同样的 `DATA_DIR`）。它拒绝在服务运行时执行；每条记录先按本服务的类型校验，读不了的、对不上 TMDb 的列在输出的 `Skipped` 里，不会静默丢掉。
+   - 导入的东西：任务（含事件、NAS 缓冲进度；集数换成媒体库编号）、黑名单、结束过的订阅、订阅（Bangumi 来源的按身份偏移换成 TMDb 集号）、里番系列和追更目录（和本服务已有的合并）、按作品的覆盖。
+   - 同时把 Node 的 `DATA_DIR` 里的 `ai/`、`feedback/`、`logs/`、`events/`、`stats/`、`app-config.json`、`cache-control.json`、`javdb-session.json`、`cf-clearance.json` 拷过来（文件格式相同）；OTA 目录直接挂同一个（`UPDATES_DIR`，`UPDATES_BASE` 保持 App 里写死的地址）。
+   - 并行期间只想带里番状态时，用 `POST /v1/hentai/import`（只合并，不覆盖）。
 4. **把 App 指过来**：App 的后端地址指向新服务（或者把旧域名反代过来）。App 不用重新编译。
 5. **停掉旧系统**：停掉 Node 后端和 MoviePilot，再打开新服务上的后台任务：`HENTAI_AUTO=1`，需要的话再开 `AUTO_SUBSCRIBE`。通知在并行期间也先别配：两边会各发一遍。
    - 两边同时运行时不要打开这些后台任务。新旧会各自下载同样的东西，造成重复。
