@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -309,7 +310,7 @@ func (s *S) ingest(ctx context.Context, magnet, title string, tmdbid int, kind s
 		season = nil
 	}
 	dir, meta := s.Pipe.Plan(ctx, m, season)
-	meta["pick"] = map[string]any{"by": "manual", "at": time.Now().Unix(), "title": title}
+	meta["pick"] = map[string]any{"by": "manual", "at": time.Now().Unix(), "title": title, "site": s.Search.SourceOf(indexer.Btih(magnet))}
 	if eps := indexer.ParseTitle(title).Episodes; len(eps) > 0 && kind == "tv" {
 		meta["episodes"] = eps
 	}
@@ -827,27 +828,71 @@ func (s *S) registerSubs(mux *http.ServeMux) {
 			if v, ok := t.Meta.Int("tmdbid"); ok {
 				tmdbid = v
 			}
-			se := ""
-			if v, ok := t.Meta.Int("season"); ok {
-				se = fmt.Sprintf("S%02d", v)
-			}
+			pick := pipeline.Meta(t.Meta.Map("pick"))
 			out = append(out, map[string]any{"id": i + 1, "title": t.Meta.Str("title"), "year": t.Meta.Str("year"), "type": kindOf(t.Meta.Str("type")),
-				"se": se, "poster": nil, "torrent": first(t.Name, t.Title), "site": "", "date": time.Unix(t.Added, 0).Format("2006-01-02 15:04:05"),
-				"by": Meta(t.Meta).pickBy(), "hash": hs[i], "path": t.Dir, "source": "themoviedb", "sourceId": t.Meta.Str("tmdbid"), "tmdbid": tmdbid})
+				"se": taskSE(t), "poster": nil, "torrent": first(pick.Str("title"), t.Title, t.Name), "site": pick.Str("site"),
+				"date": time.Unix(t.Added, 0).Format("2006-01-02 15:04:05"), "by": s.pickedBy(t), "hash": hs[i], "path": t.Dir,
+				"source": "themoviedb", "sourceId": t.Meta.Str("tmdbid"), "tmdbid": tmdbid})
 		}
+		s.historyPosters(r.Context(), out)
 		return map[string]any{"items": out}, nil
 	}))
 }
 
-type Meta pipeline.Meta
+// taskSE: 「S02E12」 / 「S01E01-E13」 / 「S02」 for a series task (MoviePilot's seasons + episodes), "" for a movie.
+func taskSE(t *pipeline.Task) string {
+	if t.Meta.Str("type") == "电影" {
+		return ""
+	}
+	se := ""
+	if v, ok := t.Meta.Int("season"); ok {
+		se = fmt.Sprintf("S%02d", v)
+	}
+	switch eps := t.Meta.Ints("episodes"); len(eps) {
+	case 0:
+	case 1:
+		se += fmt.Sprintf("E%02d", eps[0])
+	default:
+		se += fmt.Sprintf("E%02d-E%02d", slices.Min(eps), slices.Max(eps))
+	}
+	return se
+}
 
-func (m Meta) pickBy() string {
-	if p, ok := m["pick"].(map[string]any); ok {
-		if b, ok := p["by"].(string); ok {
-			return b
+// pickedBy: who chose the release, for 下载记录 — the subscription's owner (自动订阅助手, a migrated MP user) for a
+// subscription pick, otherwise how it was picked (手动入库, 自动入库…).
+func (s *S) pickedBy(t *pipeline.Task) string {
+	by := pipeline.Meta(t.Meta.Map("pick")).Str("by")
+	if id, ok := t.Meta.Int("sub_id"); ok && by == "subscription" {
+		if sub := s.Subs.Get(id); sub != nil && sub.By != "" && sub.By != "app" {
+			return sub.By
 		}
 	}
-	return ""
+	return first(pipeline.PickLabel(t.Meta), by)
+}
+
+// historyPosters fills each row's TMDb poster (details are cached; a failed lookup leaves it empty and is logged).
+func (s *S) historyPosters(ctx context.Context, rows []map[string]any) {
+	sem := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	for _, r := range rows {
+		id, ok := r["tmdbid"].(int)
+		if !ok {
+			continue
+		}
+		wg.Add(1)
+		go func(r map[string]any, id int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			m, err := s.TMDb.Detail(ctx, r["type"].(string), id)
+			if err != nil {
+				slog.Info("history: tmdb detail failed", "mod", "server", "tmdbid", id, "err", err)
+				return
+			}
+			r["poster"] = images.PosterPath(deref(m.PosterPath))
+		}(r, id)
+	}
+	wg.Wait()
 }
 
 // ---------- overview, health, stats ----------
@@ -927,6 +972,10 @@ func (s *S) runHealth(ctx context.Context) map[string]any {
 	tasks := s.Pipe.Load()
 	row := func(h string, t *pipeline.Task, detail string) map[string]any {
 		title := t.Meta.Str("title")
+		if t.Meta.Str("kind") == "av" {
+			// an AV task's title is its 番号, or the placeholder 「AV」 when none was read: show the release then
+			title = first(t.Meta.Str("code"), pipeline.Meta(t.Meta.Map("pick")).Str("title"), t.Title, t.Name, title)
+		}
 		if title == "" {
 			title = t.Dir[strings.LastIndex(t.Dir, "/")+1:]
 		}
@@ -934,7 +983,8 @@ func (s *S) runHealth(ctx context.Context) map[string]any {
 	}
 	var unconf, stalled, failedRows []map[string]any
 	for h, t := range tasks {
-		if t.Status == "done" && t.Emby <= 0 && (t.Emby < 0 || nowT-t.Done > 1800) {
+		// AV is confirmed by MDC (mdc_failed below), not by Emby: the plugin leaves it out here too
+		if t.Status == "done" && t.Emby <= 0 && (t.Emby < 0 || nowT-t.Done > 1800) && t.Meta.Str("kind") != "av" {
 			d := fmt.Sprintf("已等 %d 分钟", (nowT-t.Done)/60)
 			if t.Emby < 0 {
 				d = "Emby 未能刮削"

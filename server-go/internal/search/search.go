@@ -1058,3 +1058,28 @@ func (e *Engine) Results(id string) ([]*Item, *tmdb.Media, []int) {
 	defer j.mu.Unlock()
 	return append([]*Item{}, j.items...), j.media, j.aired
 }
+
+// SourceOf: where a release (by hash) was found in a recent search ("" = not in one); a manual pick records it
+// for 下载记录.
+func (e *Engine) SourceOf(hash string) string {
+	if hash == "" {
+		return ""
+	}
+	e.mu.Lock()
+	jobs := make([]*Job, 0, len(e.jobs))
+	for _, j := range e.jobs {
+		jobs = append(jobs, j)
+	}
+	e.mu.Unlock()
+	for _, j := range jobs {
+		j.mu.Lock()
+		for _, it := range j.items {
+			if it.ID == hash {
+				j.mu.Unlock()
+				return it.Source
+			}
+		}
+		j.mu.Unlock()
+	}
+	return ""
+}

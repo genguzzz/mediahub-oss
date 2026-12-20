@@ -486,7 +486,7 @@ func (s *S) batchSeason(ctx context.Context, job *autoJob, m *tmdb.Media, sn *in
 	var errs []string
 	for _, c := range chosen {
 		it := pool[c.Idx]
-		pick := map[string]any{"by": "auto", "at": time.Now().Unix(), "title": it.Title, "candidates": len(cands), "score": c.Score, "why": c.Why}
+		pick := map[string]any{"by": "auto", "at": time.Now().Unix(), "title": it.Title, "site": it.Source, "candidates": len(cands), "score": c.Score, "why": c.Why}
 		extra := pipeline.Meta{"pick": pick}
 		if !movie {
 			extra["episodes"] = toAnyInts(c.Episodes)

@@ -30,7 +30,10 @@ var stepEvents = map[string][]string{"select": {"select"}, "submit": {"submit"},
 	"strm": {"strm", "subs"}, "scrape": {"emby"}, "finish": {"manual"}}
 
 var pickBy = map[string]string{"subscription": "订阅更新", "auto": "自动入库", "manual": "手动入库", "reselect": "手动换资源",
-	"rss": "RSS 追更", "catalog": "追更目录"}
+	"rss": "RSS 追更", "catalog": "追更目录", "inbox": "收件箱接手"}
+
+// PickLabel: how a task's release was chosen (meta.pick.by), as the app shows it ("" when unknown).
+func PickLabel(m Meta) string { return pickBy[Meta(m.Map("pick")).Str("by")] }
 
 func ptr(v int64) *int64 {
 	if v == 0 {

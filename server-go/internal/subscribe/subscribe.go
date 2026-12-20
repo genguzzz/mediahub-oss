@@ -352,7 +352,7 @@ func (m *Manager) SearchNow(ctx context.Context, id int) (int, error) {
 				continue
 			}
 		}
-		pick := map[string]any{"by": "subscription", "at": time.Now().Unix(), "title": it.Title, "candidates": len(items)}
+		pick := map[string]any{"by": "subscription", "at": time.Now().Unix(), "title": it.Title, "site": it.Source, "candidates": len(items)}
 		if it.Score != nil {
 			pick["score"] = *it.Score
 			pick["why"] = it.Why
