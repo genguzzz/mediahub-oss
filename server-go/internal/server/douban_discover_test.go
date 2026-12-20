@@ -27,7 +27,7 @@ func TestDoubanDiscover(t *testing.T) {
 		switch r.URL.Path {
 		case "/subject_collection/movie_top250/items":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total": 250, "subject_collection_items": []any{
-				map[string]any{"id": "1292052", "type": "movie", "title": "肖申克的救赎", "card_subtitle": "1994 / 美国", "description": "希望让人自由。",
+				map[string]any{"id": "1292052", "type": "movie", "title": "肖申克的救赎", "card_subtitle": "1994 / 美国 / 剧情 犯罪 / 弗兰克·德拉邦特 / 蒂姆·罗宾斯", "description": "希望让人自由。",
 					"cover_url": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p1.jpg", "rating": map[string]any{"value": 9.7}},
 				map[string]any{"id": "9", "type": "book", "title": "不是影视"},
 			}})
@@ -68,7 +68,7 @@ func TestDoubanDiscover(t *testing.T) {
 	}
 	it := items[0].(map[string]any)
 	if it["source"] != "douban" || it["sourceId"] != "1292052" || it["tmdbid"] != nil || it["year"] != "1994" || it["vote"] != 9.7 ||
-		it["overview"] != "希望让人自由。" || it["poster"] == nil || it["type"] != "movie" {
+		it["overview"] != "1994 / 美国 / 剧情 犯罪 / 弗兰克·德拉邦特 / 蒂姆·罗宾斯" || it["poster"] == nil || it["type"] != "movie" {
 		t.Errorf("top250 item: %v", it)
 	}
 	if _, ok := it["library"]; !ok {

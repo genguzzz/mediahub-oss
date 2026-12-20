@@ -6,7 +6,6 @@ package douban
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -41,15 +40,14 @@ type Rec struct {
 
 // subject is the fields every rexxar list item has (in one of several layouts).
 type subject struct {
-	ID            string          `json:"id"`
-	Type          string          `json:"type"`
-	Title         string          `json:"title"`
-	OriginalTitle string          `json:"original_title"`
-	Year          string          `json:"year"`
-	CardSubtitle  string          `json:"card_subtitle"` // "1994 / 美国 / 剧情 …"
-	Description   string          `json:"description"`
-	Comment       json.RawMessage `json:"comment"` // a text on collections, an object on /recommend
-	CoverURL      string          `json:"cover_url"`
+	ID            string `json:"id"`
+	Type          string `json:"type"`
+	Title         string `json:"title"`
+	OriginalTitle string `json:"original_title"`
+	Year          string `json:"year"`
+	CardSubtitle  string `json:"card_subtitle"` // "1994 / 美国 / 剧情 犯罪 / 导演 / 主演"
+	Intro         string `json:"intro"`
+	CoverURL      string `json:"cover_url"`
 	Cover         *struct {
 		URL string `json:"url"`
 	} `json:"cover"`
@@ -69,16 +67,15 @@ func (x subject) rec() (Rec, bool) {
 	if x.ID == "" || x.Title == "" || x.Type != "movie" && x.Type != "tv" {
 		return Rec{}, false
 	}
-	r := Rec{ID: x.ID, Type: x.Type, Title: x.Title, OriginalTitle: x.OriginalTitle, Year: x.Year, Overview: x.Description}
+	// Overview as MoviePilot's Douban projection (which the Node server showed): the intro, else the card line
+	// 「1994 / 美国 / 剧情 犯罪 / 导演 / 主演」 — list items have no intro, so the card shows that line.
+	r := Rec{ID: x.ID, Type: x.Type, Title: x.Title, OriginalTitle: x.OriginalTitle, Year: x.Year, Overview: strings.TrimSpace(x.Intro)}
+	if r.Overview == "" {
+		r.Overview = strings.TrimSpace(x.CardSubtitle)
+	}
 	if r.Year == "" {
 		if m := yearRx.FindStringSubmatch(x.CardSubtitle); m != nil {
 			r.Year = m[1]
-		}
-	}
-	if r.Overview == "" {
-		var s string
-		if json.Unmarshal(x.Comment, &s) == nil {
-			r.Overview = strings.TrimSpace(s)
 		}
 	}
 	switch {
