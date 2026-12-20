@@ -907,11 +907,13 @@ var normRx = regexp.MustCompile(`[\s\p{P}\p{S}]+`)
 
 func normT(t string) string { return normRx.ReplaceAllString(strings.ToLower(norm.NFKC.String(t)), "") }
 
-// resolveTMDb: a title (+ year, type) → the TMDb work; exact title wins over rank (cached a week).
+// resolveTMDb: a title (+ year, type) → the TMDb work; exact title wins over rank (cached a week). The lookup is
+// shared with concurrent callers through the cache, so it does not end with the request that started it.
 func (s *S) resolveTMDb(ctx context.Context, title, year, kind string) (*tmdb.Media, error) {
 	if title == "" {
 		return nil, nil
 	}
+	ctx = context.WithoutCancel(ctx)
 	return cache.Remember(fmt.Sprintf("resolve:%s:%s:%s", kind, title, year), 7*24*time.Hour, func() (*tmdb.Media, error) {
 		list, err := s.TMDb.SearchKind(ctx, title, kind, "")
 		if err != nil {
