@@ -6,6 +6,7 @@ package catalog
 import (
 	"log/slog"
 	"net/http"
+	"os/exec"
 	"regexp"
 	"sync"
 	"time"
@@ -38,6 +39,9 @@ func Register(mux *http.ServeMux, cfg *config.Config, em *emby.Client) {
 	reg.catalogs = []*Provider{javdb, jableProvider(), embyAv.provider(), hanimeProvider()}
 	reg.streams = []*StreamProvider{embyStreams(em, em.UserID, hentaiLib, embyAv), jableStreams()}
 	if hanime1Enabled() {
+		if _, err := exec.LookPath("curl"); err != nil {
+			slog.Error("hanime1 is offered but curl is missing: every Hanime1 page will fail (install curl in the image)", "mod", "catalog")
+		}
 		reg.catalogs = append(reg.catalogs, hanime1Provider())
 		reg.streams = append(reg.streams, hanime1Streams())
 	}
