@@ -522,6 +522,7 @@ func (s *Service) lookupCard(ctx context.Context, ref string, adult bool) *Card 
 	get := func(path string) raw {
 		var r raw
 		if _, err := s.call(ctx, "GET", path, nil, &r); err != nil {
+			log().Warn("card lookup failed", "ref", ref, "path", path, "err", err)
 			return nil
 		}
 		return r

@@ -204,12 +204,8 @@ func (s *Service) start(a ask) (*Run, error) {
 	}
 	now := time.Now().UnixMilli()
 	if c == nil {
-		id := 0
-		for k := range s.chats {
-			id = max(id, k)
-		}
 		title := []rune(a.Message)
-		c = &Chat{ID: id + 1, Created: now, Updated: now, Title: string(title[:min(len(title), 40)]), Msgs: []Message{}, Refs: map[string]*Resource{}}
+		c = &Chat{ID: s.nextChatID(), Created: now, Updated: now, Title: string(title[:min(len(title), 40)]), Msgs: []Message{}, Refs: map[string]*Resource{}}
 	}
 	c.mu.Lock()
 	if a.Retry {
@@ -246,7 +242,9 @@ func (s *Service) start(a ask) (*Run, error) {
 			}
 			cancel()
 			s.mu.Lock()
-			delete(s.runs, c.ID)
+			if s.runs[c.ID] == run {
+				delete(s.runs, c.ID)
+			}
 			s.mu.Unlock()
 			run.finish()
 		}()
@@ -392,10 +390,13 @@ func (s *Service) turn(ctx context.Context, c *Chat, question string, a ask, run
 	}
 
 	// cards the answer lists (```cards refs): from this chat's tool results, else looked up once; sent as `card`
-	// events while the block streams, stored on the answer
+	// events while the block streams, stored on the answer. cardsCtx ends with the turn (under shownMu, so a lookup
+	// finishing later sends nothing after done / error)
 	var shownMu sync.Mutex
 	shown := map[string]*Card{}
 	var lookups sync.WaitGroup
+	cardsCtx, stopCards := context.WithCancel(ctx)
+	defer stopCards()
 	showCards := func() {
 		if !strings.Contains(text.String(), "```cards") {
 			return
@@ -424,12 +425,15 @@ func (s *Service) turn(ctx context.Context, c *Chat, question string, a ask, run
 			lookups.Add(1)
 			go func(ref string) {
 				defer lookups.Done()
-				lc, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				lc, cancel := context.WithTimeout(cardsCtx, 8*time.Second)
 				defer cancel()
 				card := s.lookupCard(lc, ref, a.Adult)
 				shownMu.Lock()
+				defer shownMu.Unlock()
+				if cardsCtx.Err() != nil {
+					return
+				}
 				shown[ref] = card
-				shownMu.Unlock()
 				ev(map[string]any{"type": "card", "ref": ref, "card": card})
 			}(ref)
 		}
@@ -445,6 +449,9 @@ func (s *Service) turn(ctx context.Context, c *Chat, question string, a ask, run
 		return nil
 	}
 	finish := func(errMsg string) {
+		shownMu.Lock()
+		stopCards()
+		shownMu.Unlock()
 		s.finishTurn(c, run, text.String(), steps, shown, &shownMu, errMsg, model, usage, sdkCost, t0)
 	}
 	fail := func(err error) {

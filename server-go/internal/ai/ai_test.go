@@ -321,6 +321,15 @@ func TestResumeExistingChat(t *testing.T) {
 	if res.StatusCode != 404 {
 		t.Fatalf("unknown chat = %d", res.StatusCode)
 	}
+	// a deleted chat's id is not handed out again, also after a reload
+	r.svc.removeChat(1)
+	if id := find(r.chat(t, `{"message":"新的","effort":"off","webSearch":false}`), "chat")["chatId"]; id != 2.0 {
+		t.Fatalf("new chat after delete = %v", id)
+	}
+	r.svc.removeChat(2)
+	if svc := New(r.svc.cfg, http.NewServeMux()); svc.nextChatID() != 3 {
+		t.Fatal("chat_seq not kept across a reload")
+	}
 }
 
 func TestStop(t *testing.T) {

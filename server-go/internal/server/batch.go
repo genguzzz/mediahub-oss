@@ -79,12 +79,23 @@ type autoJob struct {
 
 var autoJobs sync.Map
 
+// view copies the records under the lock (the workers keep writing them while the answer is encoded); their
+// slices and maps are only ever replaced, never changed in place, so a shallow copy of each record is enough.
 func (j *autoJob) view() map[string]any {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	results := make([]workRec, len(j.Results))
+	for i, r := range j.Results {
+		results[i] = *r
+		results[i].Seasons = make([]*seasonRec, len(r.Seasons))
+		for k, sr := range r.Seasons {
+			c := *sr
+			results[i].Seasons[k] = &c
+		}
+	}
 	return map[string]any{"ok": true, "id": j.ID, "job": j.ID, "status": j.Status, "done": j.Status == "done", "mode": j.Mode,
 		"dry_run": j.DryRun, "replace": j.Replace, "started": j.Started, "finished": j.Finished, "elapsed": j.Elapsed,
-		"current": j.Current, "total": len(j.Results), "results": j.Results}
+		"current": j.Current, "total": len(results), "results": results}
 }
 
 func (s *S) registerBatch(mux *http.ServeMux) {

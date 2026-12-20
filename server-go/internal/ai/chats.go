@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -121,7 +122,28 @@ func (s *Service) loadChats() {
 			c.Refs = map[string]*Resource{}
 		}
 		s.chats[c.ID] = c
+		s.chatSeq = max(s.chatSeq, c.ID)
 	}
+	if b, err := os.ReadFile(s.seqFile()); err == nil {
+		n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		if err != nil {
+			log().Warn("chat_seq unreadable", "err", err)
+		}
+		s.chatSeq = max(s.chatSeq, n)
+	} else if !os.IsNotExist(err) {
+		log().Warn("chat_seq unreadable", "err", err)
+	}
+}
+
+func (s *Service) seqFile() string { return filepath.Join(s.dir, "chat_seq") }
+
+// nextChatID hands out a new chat id and stores the counter (caller holds s.mu).
+func (s *Service) nextChatID() int {
+	s.chatSeq++
+	if err := os.WriteFile(s.seqFile(), []byte(strconv.Itoa(s.chatSeq)), 0o644); err != nil {
+		log().Error("chat_seq save failed", "err", err)
+	}
+	return s.chatSeq
 }
 
 // saveChat writes a chat's file; a chat deleted meanwhile is not written back.
@@ -201,10 +223,8 @@ func (s *Service) getChat(id int) map[string]any {
 	running := s.running(id) != nil
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	msgs := c.Msgs
-	if msgs == nil {
-		msgs = []Message{}
-	}
+	// a copy: a retry truncates c.Msgs and appends over the same array while the answer is still being encoded
+	msgs := append([]Message{}, c.Msgs...)
 	return map[string]any{"id": c.ID, "title": c.Title, "running": running,
 		"interrupted": !running && len(msgs) > 0 && msgs[len(msgs)-1].Role == "user", "messages": msgs}
 }

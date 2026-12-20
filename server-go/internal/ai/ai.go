@@ -48,10 +48,11 @@ type Service struct {
 
 	mem *memStore
 
-	mu     sync.Mutex
-	chats  map[int]*Chat
-	runs   map[int]*Run
-	phones map[string]chan PhoneOutcome
+	mu      sync.Mutex
+	chatSeq int // the last chat id handed out (DATA_DIR/ai/chat_seq): a deleted chat's id is never reused
+	chats   map[int]*Chat
+	runs    map[int]*Run
+	phones  map[string]chan PhoneOutcome
 }
 
 // New loads the stored settings, memory and chats. api is the mux the routes are registered on.
