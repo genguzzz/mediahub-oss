@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -425,33 +426,61 @@ func (a *AV) organise(ctx context.Context, h string, t *pipeline.Task, mt mdcTas
 
 // ---------- adding ----------
 
-// pick: the best sukebei 真人 release for a 番号: FHD ≤ 9 GB > 720p / MP4 > others; Chinese subtitles next; then seeders.
-func (a *AV) pick(ctx context.Context, code string) (*indexer.Row, error) {
+// avKey: how pick ranks a sukebei 真人 release of a 番号: FHD ≤ 9 GB > 720p / MP4 > others, Chinese subtitles
+// next, then seeders. ok=false: one pick never takes (another 番号, excluded, no seeders, Reducing Mosaic, < 0.8 GB).
+func avKey(r indexer.Row, code string) ([3]int, bool) {
+	gb := r.Size / 1e9
+	if len(indexer.Btih(r.Magnet)) != 40 || AVCode(r.Title) != code || policy.Match(avReject, r.Title) || r.Seeders < 1 ||
+		strings.Contains(r.Title, "Reducing Mosaic") || gb < 0.8 {
+		return [3]int{}, false
+	}
+	rank := 1
+	if policy.Match(`(?i)FHD|1080`, r.Title) && gb <= 9 {
+		rank = 3
+	} else if policy.Match(`(?i)720p|MP4`, r.Title) {
+		rank = 2
+	}
+	return [3]int{rank, tern(policy.Match(cnSub, r.Title), 1, 0), r.Seeders}, true
+}
+
+// AVCandidates: the sukebei releases of a 番号 that pick would take, best first (pick takes the first; 换资源 lists
+// them all).
+func AVCandidates(ctx context.Context, code string) ([]Cand, error) {
 	rows, err := indexer.Sukebei(ctx, code, catReal)
 	if err != nil {
 		return nil, err
 	}
-	var best *indexer.Row
-	var bk [3]int
-	for i := range rows {
-		r := rows[i]
-		gb := r.Size / 1e9
-		if len(indexer.Btih(r.Magnet)) != 40 || AVCode(r.Title) != code || policy.Match(avReject, r.Title) || r.Seeders < 1 ||
-			strings.Contains(r.Title, "Reducing Mosaic") || gb < 0.8 {
-			continue
-		}
-		rank := 1
-		if policy.Match(`(?i)FHD|1080`, r.Title) && gb <= 9 {
-			rank = 3
-		} else if policy.Match(`(?i)720p|MP4`, r.Title) {
-			rank = 2
-		}
-		k := [3]int{rank, tern(policy.Match(cnSub, r.Title), 1, 0), r.Seeders}
-		if best == nil || k[0] > bk[0] || (k[0] == bk[0] && (k[1] > bk[1] || (k[1] == bk[1] && k[2] > bk[2]))) {
-			best, bk = &rows[i], k
+	type ranked struct {
+		c Cand
+		k [3]int
+	}
+	var rs []ranked
+	for _, r := range rows {
+		if k, ok := avKey(r, code); ok {
+			rs = append(rs, ranked{Cand{Row: r, Tags: tern(k[1] == 1, []string{"中文字幕"}, nil)}, k})
 		}
 	}
-	return best, nil
+	sort.SliceStable(rs, func(a, b int) bool {
+		x, y := rs[a].k, rs[b].k
+		return x[0] > y[0] || (x[0] == y[0] && (x[1] > y[1] || (x[1] == y[1] && x[2] > y[2])))
+	})
+	out := make([]Cand, len(rs))
+	for i, r := range rs {
+		out[i] = r.c
+	}
+	if len(out) > 0 {
+		out[0].Best = true
+	}
+	return out, nil
+}
+
+// pick: the best sukebei 真人 release for a 番号 (nil: none acceptable).
+func (a *AV) pick(ctx context.Context, code string) (*indexer.Row, error) {
+	cs, err := AVCandidates(ctx, code)
+	if err != nil || len(cs) == 0 {
+		return nil, err
+	}
+	return &cs[0].Row, nil
 }
 
 // have: 番号 already in Emby's AV library, waiting in the inbox, or in a running AV task.

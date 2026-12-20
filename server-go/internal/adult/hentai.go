@@ -849,15 +849,21 @@ func (h *Hentai) submit(ctx context.Context, key string, s *Series, link, releas
 	return h.p.Submit(ctx, link, dir, release, meta)
 }
 
-// Submit: a chosen release (a search result or a magnet) ingested under its series. title = the release title or
-// the series name.
-func (h *Hentai) Submit(ctx context.Context, link, title string, ep int) map[string]any {
-	series, rep := ParseRelease(title)
+// releaseSeries: a release title → (series name, episode from the title, other names worth a Bangumi search).
+func releaseSeries(title string) (string, int, []string) {
+	series, ep := ParseRelease(title)
 	clean, alts := SeriesNames(title)
 	if series == "" || strings.HasPrefix(series, "[") || len([]rune(series)) > len([]rune(clean)) {
 		series = clean
 	}
 	series, _ = SplitVol(series)
+	return series, ep, alts
+}
+
+// Submit: a chosen release (a search result or a magnet) ingested under its series. title = the release title or
+// the series name.
+func (h *Hentai) Submit(ctx context.Context, link, title string, ep int) map[string]any {
+	series, rep, alts := releaseSeries(title)
 	if series == "" || Rejected(title, false) {
 		return map[string]any{"ok": false, "error": "认不出系列名或被排除"}
 	}
@@ -1054,14 +1060,32 @@ func (h *Hentai) RSS(ctx context.Context, force bool) (int, error) {
 }
 
 type rel struct {
-	ep          int
-	hash, title string
-	size        float64
-	seeders     int
-	hd          bool
+	indexer.Row
+	ep   int // 0 = a batch
+	hash string
+	hd   bool
 }
 
-// releases: sukebei anime search → the best release per episode (1080p > seeders > size); 0 = a batch.
+// hentaiRel: a sukebei anime row as a release; ok=false: one the catalog search never takes (no hash, < 50 MB,
+// no seeders, junk or excluded). A title without an episode number is episode vol (or 1) unless it is a batch.
+func hentaiRel(r indexer.Row, vol int) (rel, bool) {
+	hs := btihOf(r.Magnet)
+	if len(hs) != 40 || r.Size < minHentai || r.Seeders < 1 || policy.Match(junkRx, r.Title) || Rejected(r.Title, false) {
+		return rel{}, false
+	}
+	ep := FileEp(r.Title)
+	if ep == 0 {
+		ep = tern(policy.Match(`(?i)complete|batch|全話|全集|\d+\s*[-~]\s*\d+`, r.Title), 0, max(vol, 1))
+	}
+	return rel{Row: r, ep: ep, hash: hs, hd: policy.Match(`(?i)1080|FHD`, r.Title)}, true
+}
+
+// better: 1080p > seeders > size.
+func (x rel) better(y rel) bool {
+	return (x.hd && !y.hd) || (x.hd == y.hd && (x.Seeders > y.Seeders || (x.Seeders == y.Seeders && x.Size > y.Size)))
+}
+
+// releases: sukebei anime search → the best release per episode; 0 = a batch.
 func releases(ctx context.Context, query string, vol int) ([]rel, error) {
 	rows, err := indexer.Sukebei(ctx, query, catAnime)
 	if err != nil {
@@ -1069,17 +1093,9 @@ func releases(ctx context.Context, query string, vol int) ([]rel, error) {
 	}
 	best := map[int]rel{}
 	for _, r := range rows {
-		hs := btihOf(r.Magnet)
-		if len(hs) != 40 || r.Size < minHentai || r.Seeders < 1 || policy.Match(junkRx, r.Title) || Rejected(r.Title, false) {
-			continue
-		}
-		ep := FileEp(r.Title)
-		if ep == 0 {
-			ep = tern(policy.Match(`(?i)complete|batch|全話|全集|\d+\s*[-~]\s*\d+`, r.Title), 0, max(vol, 1))
-		}
-		x := rel{ep: ep, hash: hs, title: r.Title, size: r.Size, seeders: r.Seeders, hd: policy.Match(`(?i)1080|FHD`, r.Title)}
-		if b, ok := best[ep]; !ok || (x.hd && !b.hd) || (x.hd == b.hd && (x.seeders > b.seeders || (x.seeders == b.seeders && x.size > b.size))) {
-			best[ep] = x
+		x, ok := hentaiRel(r, vol)
+		if b, seen := best[x.ep]; ok && (!seen || x.better(b)) {
+			best[x.ep] = x
 		}
 	}
 	var out []rel
@@ -1087,6 +1103,41 @@ func releases(ctx context.Context, query string, vol int) ([]rel, error) {
 		out = append(out, r)
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].ep < out[b].ep })
+	return out, nil
+}
+
+// HentaiCandidates: every sukebei release of a series the catalog search would take: episode ep first, then
+// batches, then other episodes, each group best first; Best = what the search would pick for ep.
+func HentaiCandidates(ctx context.Context, series string, ep int) ([]Cand, error) {
+	rows, err := indexer.Sukebei(ctx, series, catAnime)
+	if err != nil {
+		return nil, err
+	}
+	group := func(x rel) int {
+		switch {
+		case ep <= 0 || x.ep == ep:
+			return 0
+		case x.ep == 0:
+			return 1
+		}
+		return 2
+	}
+	var rs []rel
+	for _, r := range rows {
+		if x, ok := hentaiRel(r, 0); ok {
+			rs = append(rs, x)
+		}
+	}
+	sort.SliceStable(rs, func(a, b int) bool {
+		if ga, gb := group(rs[a]), group(rs[b]); ga != gb {
+			return ga < gb
+		}
+		return rs[a].better(rs[b])
+	})
+	out := make([]Cand, len(rs))
+	for i, x := range rs {
+		out[i] = Cand{Row: x.Row, Ep: x.ep, Best: i == 0 && group(x) == 0, Tags: tern(x.ep == 0, []string{"合集"}, nil)}
+	}
 	return out, nil
 }
 
@@ -1192,12 +1243,12 @@ func (h *Hentai) Search(ctx context.Context, force bool, only []string) ([]strin
 			if _, got := s.Episodes[strconv.Itoa(r.ep)]; seen[r.hash] || got || (r.ep > 0 && have[r.ep]) {
 				continue
 			}
-			hash, err := h.submit(ctx, k, s, Magnet(r.hash), r.title, "catalog", r.ep)
-			msg := fmt.Sprintf("%s %s [%dS %dMB]", lib, tern(r.ep > 0, fmt.Sprintf("E%02d", r.ep), "合集"), r.seeders, int(r.size/1e6))
+			hash, err := h.submit(ctx, k, s, Magnet(r.hash), r.Title, "catalog", r.ep)
+			msg := fmt.Sprintf("%s %s [%dS %dMB]", lib, tern(r.ep > 0, fmt.Sprintf("E%02d", r.ep), "合集"), r.Seeders, int(r.Size/1e6))
 			if err != nil {
 				msg += " 失败：" + err.Error()
 			} else {
-				s.Episodes[strconv.Itoa(r.ep)] = epRec{Hash: hash, Title: cutS(r.title, 120), Added: time.Now().Unix()}
+				s.Episodes[strconv.Itoa(r.ep)] = epRec{Hash: hash, Title: cutS(r.Title, 120), Added: time.Now().Unix()}
 			}
 			slog.Info("hentai catalog search", "mod", "hentai", "result", msg)
 			report = append(report, msg)

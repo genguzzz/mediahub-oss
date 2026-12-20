@@ -67,6 +67,7 @@ iPhone 影库 / 浏览器 ──HTTPS──▶ mediahub (Go, :8793)
 - **收件箱里没有任务管的 strm**（不是本服务写的，例如接手前留下的）：在收件箱放了一小时以上才算（旧插件同时运行时几分钟内就会交走），列在入库页 AV 行和健康检查 `av_inbox`，不会自动处理；点「重新刮削」（`/v1/av/retry {name}`）才变成一个任务交给 MDC，「移除」（`/v1/av/cancel {key: "inbox:<名>"}`）删掉它。
 - **里番**：`POST /v1/ingest`（`kind: hentai`，磁力 + 发布标题）。系列名从标题解析，Bangumi 识别：有 `BANGUMI_TOKEN` 用 API，否则经 Emby 的 Bangumi 插件（能搜到 R18），再退到 Bangumi 公开搜索；只有罗马音的先经 AniDB 标题表（FlareSolverr + `PROXY_115` 家宽出口，每天一次）或 hanime 数据库换成日文原名。认不出来任务停在「Bangumi 上没找到这部」，`POST /v1/pipeline/{hash}/bangumi {id}` 指定后继续。Emby 推送这一部时确认（有 Bangumi ID 和海报）；目录写了 `[bangumiid=N]` 而 Emby 认成别的，当场按 N 识别。健康检查 `hentai_ids` 列出没按 ID 识别的系列，可一键识别。
 - **追更目录与 sukebei RSS**（`HENTAI_AUTO=1`，默认关）：RSS 每 30 分钟只收追更目录里的系列或已知里番工作室的发布，追更目录每天在 sukebei 搜一次没齐的系列。旧 MoviePilot 插件还在跑同样的任务时不要打开，否则两边会重复下载。`GET /v1/hentai` 看状态，`POST /v1/hentai/follow {titles}` 加追更并立即搜索，`POST /v1/hentai/run {rss, search}` 立即跑一次，`POST /v1/hentai/import` 导入插件的系列状态和追更目录。
+- **换资源**：`GET /v1/pipeline/{hash}/candidates` 对 AV 按番号（meta 里没有就从发布标题取）搜 sukebei 真人区，按上面挑片的规则排序；对里番按发布标题里的系列名搜 sukebei 动画区，这一集在前、合集其次、别的集最后，每组 1080p > 做种 > 体积。排第一的标「推荐」，不打分；一次 sukebei 查询，40 秒内答复。`POST /v1/pipeline/{hash}/reselect` 与影视相同（旧资源拉黑，新资源进同一目录，meta 原样带上）。
 - 标题解析、番号、相似度与插件逐字对照过：150 条 sukebei 实际标题的解析结果和 1800 对标题的相似度完全一致。
 
 ## 运行

@@ -671,20 +671,32 @@ func Dmhy(ctx context.Context, q string) ([]Row, error) {
 	return out, nil
 }
 
-var sukebeiMu sync.Mutex
+// sukebeiSem: one sukebei request at a time (it rate-limits hard); waiting for it honours the caller's deadline.
+var sukebeiSem = make(chan struct{}, 1)
 
-// Sukebei RSS (cat 1_1 anime, 2_2 real); serial with backoff.
+// SukebeiURL is sukebei's base URL (tests point it at a fake).
+var SukebeiURL = "https://sukebei.nyaa.si"
+
+// Sukebei RSS (cat 1_1 anime, 2_2 real); serial with backoff, gives up when ctx ends.
 func Sukebei(ctx context.Context, q, cat string) ([]Row, error) {
-	sukebeiMu.Lock()
-	defer sukebeiMu.Unlock()
-	u := "https://sukebei.nyaa.si/?page=rss&f=0&c=" + cat
+	select {
+	case sukebeiSem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("sukebei：%v", ctx.Err())
+	}
+	defer func() { <-sukebeiSem }()
+	u := SukebeiURL + "/?page=rss&f=0&c=" + cat
 	if q != "" {
 		u += "&q=" + url.QueryEscape(q)
 	}
 	var body string
 	var err error
 	for _, wait := range []time.Duration{1200 * time.Millisecond, 5 * time.Second, 15 * time.Second} {
-		time.Sleep(wait)
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("sukebei：%v", ctx.Err())
+		case <-time.After(wait):
+		}
 		if body, err = get(ctx, u); err == nil {
 			break
 		}

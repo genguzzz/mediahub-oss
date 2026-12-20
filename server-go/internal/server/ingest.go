@@ -8,6 +8,7 @@ import (
 	"github.com/genguzzz/mediahub-oss/server-go/internal/auth"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/config"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -659,6 +660,9 @@ func (s *S) candidates(ctx context.Context, h string) map[string]any {
 	if t == nil {
 		return map[string]any{"ok": false, "error": "任务不存在"}
 	}
+	if k := t.Meta.Str("kind"); k == "av" || k == "hentai" {
+		return s.adultCandidates(ctx, h, t)
+	}
 	tmdbid, ok := t.Meta.Int("tmdbid")
 	if !ok {
 		return map[string]any{"ok": false, "error": "这个任务没有 TMDb 作品信息，请用发现页搜索后提交"}
@@ -698,15 +702,7 @@ func (s *S) candidates(ctx context.Context, h string) map[string]any {
 				continue
 			}
 		}
-		b, _ := json.Marshal(it)
-		var row map[string]any
-		_ = json.Unmarshal(b, &row)
-		row["current"] = it.ID == h
-		row["blacklisted"] = nil
-		if e := bl[it.ID]; e != nil {
-			row["blacklisted"] = e.Reason
-		}
-		rows = append(rows, row)
+		rows = append(rows, candRow(it, h, bl))
 		if len(rows) >= 40 {
 			break
 		}
@@ -716,6 +712,57 @@ func (s *S) candidates(ctx context.Context, h string) map[string]any {
 	}
 	return map[string]any{"ok": true, "task": map[string]any{"hash": h, "title": t.Meta.Str("title"), "season": season, "episodes": eps, "name": t.Name},
 		"elapsed": snap["elapsed"], "results": rows}
+}
+
+// adultCandidates: AV by 番号, 里番 by series (its episode first) on sukebei, ranked by the rules that pick their
+// releases; one sukebei query, bounded like the TMDb search so the answer stays inside the app's 95 s.
+func (s *S) adultCandidates(ctx context.Context, h string, t *pipeline.Task) map[string]any {
+	t0 := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	cands, eps, err := adult.Candidates(ctx, t)
+	if err != nil {
+		slog.Warn("adult candidates failed", "mod", "server", "hash", h[:8], "err", err)
+		return map[string]any{"ok": false, "error": err.Error()}
+	}
+	bl := s.Pipe.Blacklist()
+	rows := []map[string]any{}
+	for _, c := range cands {
+		it := search.NewItem(c.Row, "sukebei", "direct")
+		if it == nil {
+			continue
+		}
+		if t.Meta.Str("kind") == "hentai" {
+			it.Episodes = []int{}
+			if c.Ep > 0 {
+				it.Episodes = []int{c.Ep}
+			}
+		}
+		it.Recommended = c.Best
+		if it.Res != "" {
+			it.Tags = append(it.Tags, it.Res)
+		}
+		it.Tags = append(it.Tags, c.Tags...)
+		rows = append(rows, candRow(it, h, bl))
+		if len(rows) >= 40 {
+			break
+		}
+	}
+	return map[string]any{"ok": true, "task": map[string]any{"hash": h, "title": t.Meta.Str("title"), "episodes": eps, "name": t.Name},
+		"elapsed": math.Round(time.Since(t0).Seconds()*10) / 10, "results": rows}
+}
+
+// candRow: a candidate in the app's Candidate shape, the current release and blacklisted ones marked.
+func candRow(it *search.Item, h string, bl map[string]*pipeline.BlackEntry) map[string]any {
+	b, _ := json.Marshal(it)
+	var row map[string]any
+	_ = json.Unmarshal(b, &row)
+	row["current"] = it.ID == h
+	row["blacklisted"] = nil
+	if e := bl[it.ID]; e != nil {
+		row["blacklisted"] = e.Reason
+	}
+	return row
 }
 
 func first(xs ...string) string {

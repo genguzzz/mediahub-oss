@@ -1,4 +1,4 @@
-// Package testfake: in-process fakes of the services the server talks to (Prowlarr, TMDb, 115, OpenList,
+// Package testfake: in-process fakes of the services the server talks to (Prowlarr, sukebei, TMDb, 115, OpenList,
 // qBittorrent, Bangumi, the Telegram Bot API), for tests only. They share one file tree: 115 is mounted in OpenList at /115, so a
 // finished 115 offline task or a qBittorrent download shows up in OpenList the way it does in a real deployment.
 // No test needs MoviePilot or the network.
@@ -50,12 +50,14 @@ type Torrent struct {
 type World struct {
 	mu sync.Mutex
 
-	Prowlarr, TMDb, OpenList, QB, Cloud, Bangumi, Telegram *httptest.Server
+	Prowlarr, Sukebei, TMDb, OpenList, QB, Cloud, Bangumi, Telegram *httptest.Server
 
 	Sent []TelegramMessage // Bot API sendMessage calls
 
 	Releases []Release
-	Queries  []string // Prowlarr queries in order
+	Suke     map[string][]Release // sukebei category (1_1 anime, 2_2 real) → releases
+	SukeQ    []string             // sukebei queries in order
+	Queries  []string             // Prowlarr queries in order
 	TV       map[int]map[string]any
 	Movies   map[int]map[string]any
 	Episodes map[string][]map[string]any // "id:season" → episodes
@@ -80,6 +82,7 @@ func New() *World {
 		Search: map[string][]map[string]any{}, Files: map[string][]byte{}, Dirs: map[string]bool{"/": true, "/115": true},
 		Offline: map[string]*Offline{}, Torrents: map[string]*Torrent{}, BufferOL: "/buffer", dirByCid: map[string]string{"0": ""}, nextCid: 100}
 	w.Prowlarr = httptest.NewServer(http.HandlerFunc(w.prowlarr))
+	w.Sukebei = httptest.NewServer(http.HandlerFunc(w.sukebei))
 	w.TMDb = httptest.NewServer(http.HandlerFunc(w.tmdb))
 	w.OpenList = httptest.NewServer(http.HandlerFunc(w.openlist))
 	w.QB = httptest.NewServer(http.HandlerFunc(w.qb))
@@ -94,7 +97,7 @@ func New() *World {
 }
 
 func (w *World) Close() {
-	for _, s := range []*httptest.Server{w.Prowlarr, w.TMDb, w.OpenList, w.QB, w.Cloud, w.Bangumi, w.Telegram} {
+	for _, s := range []*httptest.Server{w.Prowlarr, w.Sukebei, w.TMDb, w.OpenList, w.QB, w.Cloud, w.Bangumi, w.Telegram} {
 		s.Close()
 	}
 }
@@ -505,6 +508,41 @@ func (w *World) prowlarr(rw http.ResponseWriter, r *http.Request) {
 	default:
 		rw.WriteHeader(404)
 	}
+}
+
+// ---------- sukebei ----------
+
+// sukebei: the RSS search (?page=rss&c=<cat>&q=<words>): releases of the category whose title holds every word.
+func (w *World) sukebei(rw http.ResponseWriter, r *http.Request) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	q := r.URL.Query()
+	w.SukeQ = append(w.SukeQ, q.Get("q"))
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="utf-8"?><rss xmlns:nyaa="https://sukebei.nyaa.si/xmlns/nyaa" version="2.0"><channel>`)
+next:
+	for _, x := range w.Suke[q.Get("c")] {
+		for _, word := range strings.Fields(strings.ToLower(q.Get("q"))) {
+			if !strings.Contains(strings.ToLower(x.Title), word) {
+				continue next
+			}
+		}
+		fmt.Fprintf(&b, "<item><title><![CDATA[%s]]></title><pubDate>Mon, 01 Dec 2026 00:00:00 -0000</pubDate><nyaa:seeders>%d</nyaa:seeders>"+
+			"<nyaa:infoHash>%s</nyaa:infoHash><nyaa:size>%.1f MiB</nyaa:size></item>", x.Title, x.Seeders, x.Hash, x.Size/(1<<20))
+	}
+	b.WriteString("</channel></rss>")
+	rw.Header().Set("Content-Type", "application/xml")
+	_, _ = io.WriteString(rw, b.String())
+}
+
+// AddSukebei adds a sukebei release to a category (1_1 anime, 2_2 real).
+func (w *World) AddSukebei(cat string, r Release) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.Suke == nil {
+		w.Suke = map[string][]Release{}
+	}
+	w.Suke[cat] = append(w.Suke[cat], r)
 }
 
 // ---------- TMDb ----------

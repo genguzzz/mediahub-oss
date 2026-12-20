@@ -109,7 +109,7 @@ Emby、OpenList、go-emby2openlist、网关、qBittorrent、Prowlarr、FlareSolv
 
 ## 测试
 
-- **单元测试**：`cd server-go && go vet ./... && go test ./...`。测试用 `internal/testfake` 里的假服务（Prowlarr、TMDb、115、OpenList、qBittorrent、Bangumi）跑完整流程：影视入库、NAS 缓冲、换资源、订阅、RSS、自动订阅、AV 经 MDC（含失败重试和收件箱里没人管的文件）、里番入库。
+- **单元测试**：`cd server-go && go vet ./... && go test ./...`。测试用 `internal/testfake` 里的假服务（Prowlarr、sukebei、TMDb、115、OpenList、qBittorrent、Bangumi）跑完整流程：影视入库、NAS 缓冲、换资源、订阅、RSS、自动订阅、AV 经 MDC（含失败重试和收件箱里没人管的文件）、里番入库、AV 和里番换资源。
 - **与插件对照**：标题解析、番号、相似度这几个函数，拿 150 条 sukebei 真实标题、1800 对标题，和插件的 Python 实现逐项比对，结果完全一致。
 - **Web 界面**：`cd server-go/web && npx vue-tsc --noEmit && npm run build`。
 
