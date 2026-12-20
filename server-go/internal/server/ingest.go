@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -345,6 +346,8 @@ type autoJob struct {
 
 var autoJobs sync.Map
 
+var autoJobID = regexp.MustCompile(`^[0-9a-f]{8}$`) // a job id (Node: 400 for anything else)
+
 func (s *S) runAuto(job *autoJob, items []autoWork) {
 	ctx := context.Background()
 	for _, w := range items {
@@ -520,7 +523,11 @@ func (s *S) registerPipeline(mux *http.ServeMux) {
 		return map[string]any{"ok": true, "job": job.ID}, nil
 	}))
 	mux.HandleFunc("GET /v1/ingest/auto/{job}", j(func(w http.ResponseWriter, r *http.Request) (any, error) {
-		v, ok := autoJobs.Load(r.PathValue("job"))
+		id := r.PathValue("job")
+		if !autoJobID.MatchString(id) {
+			return nil, httpx.BadRequest("")
+		}
+		v, ok := autoJobs.Load(id)
 		if !ok {
 			return map[string]any{"ok": false, "error": "作业不存在"}, nil
 		}

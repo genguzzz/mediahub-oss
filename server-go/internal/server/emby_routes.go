@@ -58,10 +58,7 @@ func (s *S) registerEmby(mux *http.ServeMux) {
 		if err := httpx.Body(r, &b); err != nil {
 			return nil, err
 		}
-		// same as the plugin: full refresh, replace=true also drops the existing metadata and images
-		rep := fmt.Sprint(b.Replace)
-		if err := s.Emby.Send(r.Context(), "POST", "/Items/"+id+"/Refresh", url.Values{"Recursive": {"true"}, "MetadataRefreshMode": {"FullRefresh"},
-			"ImageRefreshMode": {"FullRefresh"}, "ReplaceAllMetadata": {rep}, "ReplaceAllImages": {rep}}, nil, nil); err != nil {
+		if err := s.refreshItem(r.Context(), id, b.Replace); err != nil {
 			return nil, err
 		}
 		return map[string]any{"ok": true}, nil
@@ -94,7 +91,14 @@ func (s *S) registerEmby(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/drive/list", j(s.driveList))
 
 	s.registerOnlineSubs(mux)
-	mux.HandleFunc("POST /v1/emby/item/{id}/subtitles/install", notYet("安装字幕"))
+	mux.HandleFunc("POST /v1/emby/item/{id}/subtitles/install", j(s.subsInstall))
+}
+
+// refreshItem: same as the plugin: full refresh; replace=true also drops the existing metadata and images.
+func (s *S) refreshItem(ctx context.Context, id string, replace bool) error {
+	rep := fmt.Sprint(replace)
+	return s.Emby.Send(ctx, "POST", "/Items/"+id+"/Refresh", url.Values{"Recursive": {"true"}, "MetadataRefreshMode": {"FullRefresh"},
+		"ImageRefreshMode": {"FullRefresh"}, "ReplaceAllMetadata": {rep}, "ReplaceAllImages": {rep}}, nil, nil)
 }
 
 // ---------- browse ----------

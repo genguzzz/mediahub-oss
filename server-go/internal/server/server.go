@@ -13,6 +13,7 @@ import (
 	"github.com/genguzzz/mediahub-oss/server-go/internal/catalog"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/clients"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/config"
+	"github.com/genguzzz/mediahub-oss/server-go/internal/douban"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/emby"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/httpx"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/images"
@@ -24,6 +25,7 @@ import (
 	"github.com/genguzzz/mediahub-oss/server-go/internal/subscribe"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/subsearch"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/tmdb"
+	"github.com/genguzzz/mediahub-oss/server-go/internal/ugc"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/updates"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/web"
 )
@@ -42,6 +44,8 @@ type S struct {
 	Pipe   *pipeline.Pipeline
 	Subs   *subscribe.Manager
 	Online *subsearch.Client // online subtitles (迅雷, 射手网, sub_share)
+	UGC    *ugc.Client       // Bilibili / YouTube
+	Douban *douban.Client    // Douban recommendations
 	AV     *adult.AV
 	Hentai *adult.Hentai
 }
@@ -65,6 +69,7 @@ func Register(ctx context.Context, mux *http.ServeMux, cfg *config.Config, st *s
 	}
 	indexer.SetProxy(cfg.IndexProxy)
 	s.Online = subsearch.New(cfg.AssrtToken)
+	s.UGC, s.Douban = ugc.New(), douban.New()
 	s.Search = search.New(search.Deps{Prowlarr: s.Prow, TMDb: s.TMDb, Policy: s.Policy, Have: s.have})
 	s.Pipe = pipeline.New(pipeline.Deps{Cfg: cfg, St: st, Emby: em, OL: s.OL, C115: s.C115, QB: s.QB, Policy: s.Policy})
 	s.AV = adult.NewAV(s.Pipe, s.OL, s.C115, em, cfg.MDCURL)

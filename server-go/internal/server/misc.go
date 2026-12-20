@@ -27,7 +27,7 @@ import (
 )
 
 // Misc routes: usage events, play stats, uploaded logs, feedback, cache control and the remote app config,
-// dependency status, and the phase-2 stubs (UGC, Douban). Files under DATA_DIR keep the Node server's layout
+// dependency status and UGC / Douban routes. Files under DATA_DIR keep the Node server's layout
 // (server/src/server.ts), so existing data carries over.
 func (s *S) registerMisc(mux *http.ServeMux) {
 	// ---------- cache control + remote config (cacheControl.ts / appConfig.ts) ----------
@@ -100,10 +100,8 @@ func (s *S) registerMisc(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/feedback", j(s.adminFeedback))
 
 	// ---------- phase 2 ----------
-	for _, p := range []string{"search", "comments", "transcript", "creators", "live", "uploads"} {
-		mux.HandleFunc("GET /v1/ugc/"+p, notYet("视频站搜索"))
-	}
-	mux.HandleFunc("GET /v1/douban/related", notYet("豆瓣相关推荐"))
+	s.registerUGC(mux)
+	mux.HandleFunc("GET /v1/douban/related", j(s.doubanRelated))
 }
 
 func (s *S) adminCache(w http.ResponseWriter, r *http.Request) (any, error) {

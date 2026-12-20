@@ -82,6 +82,7 @@ Emby、OpenList、go-emby2openlist、网关、qBittorrent、Prowlarr、FlareSolv
   - 插件配置里的值改成了环境变量：`COOKIE_115`、`PROXY_115`、`QB_*`、`BUFFER_*`、`PROWLARR_*`。
 - **用主机网络运行时**（`network_mode: host`），服务名解析不了，每个 `*_URL` 都要写本机能访问的地址。`FLARESOLVERR_URL` 没有默认值。
 - **`OPENLIST_PUBLIC`**：写进 strm 的地址，必须是客户端能打开的网关地址（见上一节）。
+- **`SOURCE_PROXY`**：和 Node 版同一个写法，直接沿用旧值。Hanime1 只有配了 `hanime1=<出口>` 才出现在在线源目录和播放源里（没配时目录少一项、hanime 条目没有 Hanime1 播放源）；它的页面经 curl 读取，镜像里已装 curl。B 站、YouTube、豆瓣分别是 `bilibili`、`youtube`、`douban`，不写就直连。
 
 ## 怎么切换
 
@@ -91,14 +92,13 @@ Emby、OpenList、go-emby2openlist、网关、qBittorrent、Prowlarr、FlareSolv
 4. **把 App 指过来**：App 的后端地址指向新服务（或者把旧域名反代过来）。App 不用重新编译。
 5. **停掉旧系统**：停掉 Node 后端和 MoviePilot，再打开新服务上的后台任务：`HENTAI_AUTO=1`，需要的话再开 `AUTO_SUBSCRIBE`。
    - 两边同时运行时不要打开这些后台任务。新旧会各自下载同样的东西，造成重复。
-   - 新服务只处理自己创建的任务，不会去动旧插件写的文件，所以并行期间是安全的。
+   - 新服务只处理自己创建的任务，不会去动旧插件写的文件，所以并行期间是安全的。也因此并行期间 `/v1/offline` 的 `dir` / `ours` 和健康检查里带「任务」按钮的行（`task`）只对新服务自己的任务有值，旧插件的任务在这里显示为 `dir: null`、`ours: false`。
 
 ## 还没移植
 
 - **插件维护接口**（没有 App 界面）：`/rename_folder`、`/anime/tmdb_renumber`、`/batch`、`/task_meta`、`/override`、`/policy`。选片策略改用 `POLICY` 或 `settings.policy`。
-- **自动补字幕**（sub_share）和**字幕安装**（`/subtitles/install`）。在线字幕搜索已经有了。
+- **自动补字幕**（sub_share）。在线字幕搜索和字幕安装已经有了。
 - **合并季、绝对集号换算的全部细节**：目前只处理了季中途开播时的集数偏移。
-- **UGC**（B 站、YouTube）、**豆瓣相关推荐**。AI 助手已移植（`internal/ai`，见 [AI.md](AI.md)），只是用到这两样的工具会返回这里的说明。
 
 这些接口返回 501 和中文说明，App 里对应功能会显示错误，不会崩溃。
 
