@@ -457,6 +457,7 @@ func urlSubtitle(source any) error {
 	}
 	return nil
 }
+
 var adultPath = regexp.MustCompile(`^/v1/(catalog|av)(/|$)`)
 var destructiveRe = regexp.MustCompile(`/(delete|cancel|remove)$`)
 var embyDeleteRe = regexp.MustCompile(`^/v1/emby/item/\w+/delete$`)

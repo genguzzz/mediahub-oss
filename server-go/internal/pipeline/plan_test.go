@@ -226,7 +226,7 @@ func TestNotificationsAndStrmHook(t *testing.T) {
 		t.Fatalf("strm hook %v", hooked)
 	}
 	deadline := time.Now().Add(3 * time.Second)
-	for len(w.Messages()) < 2 && time.Now().Before(deadline) {
+	for len(w.Messages()) < 3 && time.Now().Before(deadline) { // 开始下载, NAS 缓冲, 入库
 		time.Sleep(20 * time.Millisecond)
 	}
 	msgs := strings.Join(w.Messages(), "\n---\n")
