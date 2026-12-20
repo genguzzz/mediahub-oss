@@ -6,7 +6,8 @@
 //	{"plugindata": {<key>: <value>, …},   // table plugindata, plugin_id = Prowlarr115 (tasks, events, blacklist,
 //	                                       // ended_subs, hentai, hentai_catalog, …)
 //	 "subscribe":  [<row>, …],             // table subscribe, every column
-//	 "identity":   [{id, tmdbid, season, offset, source}, …]}   // the plugin's /sub_identity answer
+//	 "identity":   [{id, tmdbid, season, offset, source}, …],   // the plugin's /sub_identity answer
+//	 "bangumi":    {"<bangumi id>": {tmdbid, season, offset}, …}}  // checked by hand where the plugin had no mapping
 //
 // Task records keep the plugin's field names (pipeline.Task was ported from them), so they are copied as they are.
 // MoviePilot numbers a Bangumi-sourced subscription's episodes from 1; here every subscription is in TMDb numbering
@@ -28,6 +29,7 @@ type Dump struct {
 	PluginData map[string]json.RawMessage `json:"plugindata"`
 	Subscribe  []map[string]any           `json:"subscribe"`
 	Identity   []Identity                 `json:"identity"`
+	Bangumi    map[string]Identity        `json:"bangumi"`
 }
 
 type Identity struct {
@@ -139,15 +141,7 @@ func ended(st *store.Store, d *Dump, r *Report) error {
 	if err := unmarshal(d.PluginData["ended_subs"], &all); err != nil {
 		return fmt.Errorf("ended_subs: %w", err)
 	}
-	bgm := map[string]Identity{} // Bangumi id → TMDb identity, from MP subscriptions sourced from Bangumi
-	ids := identities(d)
-	for _, row := range d.Subscribe {
-		if str(row["media_source"]) == "bangumi" {
-			if id, ok := ids[num(row["id"])]; ok && id.TmdbID > 0 {
-				bgm[str(row["media_id"])] = id
-			}
-		}
-	}
+	bgm := bangumiIDs(d)
 	for k, e := range all {
 		p := strings.Split(k, ":")
 		if len(p) != 3 {
@@ -179,10 +173,14 @@ func ended(st *store.Store, d *Dump, r *Report) error {
 
 func subs(st *store.Store, d *Dump, r *Report) error {
 	ids := identities(d)
+	bgm := bangumiIDs(d)
 	maxID := 0
 	for _, row := range d.Subscribe {
 		id := num(row["id"])
 		ident, ok := ids[id]
+		if (!ok || ident.TmdbID == 0) && str(row["media_source"]) == "bangumi" {
+			ident, ok = bgm[str(row["media_id"])]
+		}
 		title := str(row["name"])
 		if !ok || ident.TmdbID == 0 {
 			r.Skipped = append(r.Skipped, fmt.Sprintf("订阅 %d %s：没有 TMDb 身份", id, title))
@@ -277,7 +275,7 @@ func hentai(st *store.Store, d *Dump, r *Report) error {
 	}
 	var cat struct {
 		Series  []adult.CatalogEntry `json:"series"`
-		Updated float64              `json:"updated"`
+		Updated any                  `json:"updated"` // a number, or a date string in older plugin data
 	}
 	if err := unmarshal(d.PluginData["hentai_catalog"], &cat); err != nil {
 		return fmt.Errorf("hentai_catalog: %w", err)
@@ -285,13 +283,31 @@ func hentai(st *store.Store, d *Dump, r *Report) error {
 	if len(h.Seen) > 4000 {
 		h.Seen = h.Seen[len(h.Seen)-4000:]
 	}
-	doc := map[string]any{"series": cat.Series, "updated": int64(cat.Updated), "last_rss": int64(h.LastRSS),
+	doc := map[string]any{"series": cat.Series, "updated": int64(numf(cat.Updated)), "last_rss": int64(h.LastRSS),
 		"last_search": int64(h.LastSearch), "seen": h.Seen}
 	if cat.Series == nil {
 		doc["series"] = []adult.CatalogEntry{}
 	}
 	r.Catalog = len(cat.Series)
 	return st.Put("settings", "hentai_catalog", doc)
+}
+
+// bangumiIDs: Bangumi id → TMDb identity, from Bangumi-sourced MP subscriptions the plugin mapped, then the
+// hand-checked table in the dump.
+func bangumiIDs(d *Dump) map[string]Identity {
+	ids := identities(d)
+	out := map[string]Identity{}
+	for _, row := range d.Subscribe {
+		if str(row["media_source"]) == "bangumi" {
+			if id, ok := ids[num(row["id"])]; ok && id.TmdbID > 0 {
+				out[str(row["media_id"])] = id
+			}
+		}
+	}
+	for k, v := range d.Bangumi {
+		out[k] = v
+	}
+	return out
 }
 
 func identities(d *Dump) map[int]Identity {
@@ -319,6 +335,11 @@ func str(v any) string {
 		return strconv.FormatFloat(x, 'f', -1, 64)
 	}
 	return fmt.Sprint(v)
+}
+
+func numf(v any) float64 {
+	f, _ := v.(float64)
+	return f
 }
 
 func num(v any) int {

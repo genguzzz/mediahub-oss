@@ -20,7 +20,7 @@ const dump = `{
   "ended_subs": {"themoviedb:283938:1": {"at": 1, "how": "删除", "name": "学生会也有洞！"}, "bangumi:624085:1": {"at": 2, "how": "完成", "name": "倪亚"}, "bangumi:9:1": {"at": 3, "how": "完成", "name": "?"}},
   "hentai": {"downloaded": {"X": {"folder": "X", "lib": "X [bangumiid=1]", "season": 1, "episodes": {"1": {"hash": "h", "title": "t", "added": 5}}, "added": 4,
      "bgm": {"id": 1, "name": "エックス", "name_cn": "叉"}, "names": ["エックス"]}}, "last_rss": 10, "last_search": 11, "seen_hashes": ["a"]},
-  "hentai_catalog": {"series": [{"title": "オナホ", "cn_title": "c", "episodes": [1], "source": "top_rated"}], "updated": 12}
+  "hentai_catalog": {"series": [{"title": "オナホ", "cn_title": "c", "episodes": [1], "source": "top_rated"}], "updated": "2026-12-01"}
  },
  "subscribe": [
   {"id": 4, "name": "学生会也有洞！", "year": "2026", "type": "电视剧", "media_source": "themoviedb", "media_id": "283938", "season": 1, "state": "R", "total_episode": 12, "start_episode": 3, "lack_episode": 1, "note": "[9, 10, 11]", "username": "自动订阅助手"},
@@ -29,7 +29,8 @@ const dump = `{
   {"id": 99, "name": "没有身份", "type": "电视剧", "media_source": "bangumi", "media_id": "1"}
  ],
  "identity": [{"id": 4, "tmdbid": 283938, "season": 1, "offset": 2, "source": "themoviedb"}, {"id": 41, "tmdbid": 555, "season": 2, "offset": 12, "source": "bangumi"},
-  {"id": 96, "tmdbid": 777, "season": null, "offset": 0, "source": "bangumi"}]
+  {"id": 96, "tmdbid": 777, "season": null, "offset": 0, "source": "bangumi"}],
+ "bangumi": {"1": {"tmdbid": 888, "season": 3, "offset": 0}, "9": {"tmdbid": 999, "season": 1, "offset": 0}}
 }`
 
 func TestImportPluginDump(t *testing.T) {
@@ -46,7 +47,7 @@ func TestImportPluginDump(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Tasks != 1 || r.Events != 2 || r.Blacklist != 1 || r.Ended != 2 || r.Subs != 3 || r.Hentai != 1 || r.Catalog != 1 || len(r.Skipped) != 3 {
+	if r.Tasks != 1 || r.Events != 2 || r.Blacklist != 1 || r.Ended != 3 || r.Subs != 4 || r.Hentai != 1 || r.Catalog != 1 || len(r.Skipped) != 1 {
 		t.Fatalf("report %+v", r)
 	}
 	var tk pipeline.Task
@@ -72,8 +73,11 @@ func TestImportPluginDump(t *testing.T) {
 	if s := sub("96"); s["type"] != "movie" || s["tmdbid"] != 777.0 || s["season"] != nil {
 		t.Fatalf("sub 96 %v", s)
 	}
+	if s := sub("99"); s["tmdbid"] != 888.0 || s["season"] != 3.0 {
+		t.Fatalf("sub 99 from the hand-checked table %v", s)
+	}
 	var seq int
-	if _ = st.Get("settings", "sub_seq", &seq); seq != 96 {
+	if _ = st.Get("settings", "sub_seq", &seq); seq != 99 {
 		t.Fatalf("sub_seq %d", seq)
 	}
 	var e map[string]any
