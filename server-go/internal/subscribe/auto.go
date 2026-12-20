@@ -138,7 +138,7 @@ func (m *Manager) AutoRun(ctx context.Context) *AutoResult {
 				skip(why)
 				continue
 			}
-			if dup := m.subscribed(md.TmdbID, season); dup != nil {
+			if dup := m.Subscribed(md.TmdbID, season); dup != nil {
 				res.Existing++
 				continue
 			}
@@ -227,8 +227,8 @@ func (m *Manager) blocked(names ...string) string {
 	return ""
 }
 
-// subscribed: a subscription of this work + season (any start, any source).
-func (m *Manager) subscribed(tmdbid, season int) *Sub {
+// Subscribed: a subscription of this work + season (any start, any source; MoviePilot's exist_ok).
+func (m *Manager) Subscribed(tmdbid, season int) *Sub {
 	for _, s := range m.List() {
 		if s.TmdbID == tmdbid && s.Type == "tv" && s.Season != nil && *s.Season == season {
 			return s

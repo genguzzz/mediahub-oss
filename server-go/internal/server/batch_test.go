@@ -121,6 +121,23 @@ func TestAutoIngestDryRunAndSubscribe(t *testing.T) {
 	}
 }
 
+// An airing season already subscribed from a later start (the auto-subscribe helper's merged cour at 13) is not
+// subscribed a second time from 1.
+func TestAutoIngestKeepsExistingSubscription(t *testing.T) {
+	s, mux, w := flowServer(t)
+	w.AddTV(704, "Cour Show", "Cour Show", ago(140), map[int]int{1: 24})
+	one := 1
+	if _, err := s.Subs.Create(t.Context(), 704, "tv", "Cour Show", "", &one, 13); err != nil {
+		t.Fatal(err)
+	}
+	_, m := call(t, mux, "POST", "/v1/ingest/auto", `{"tmdbid":704,"type":"tv","mode":"subscribe"}`)
+	j := waitJob(t, mux, m["job"].(string))
+	s1 := j["results"].([]any)[0].(map[string]any)["seasons"].([]any)[0].(map[string]any)
+	if !strings.HasPrefix(s1["action"].(string), "已有订阅 #") || len(s.Subs.List()) != 1 {
+		t.Fatalf("action %v; subscriptions %v", s1["action"], s.Subs.List())
+	}
+}
+
 // /v1/policy merges and stores; reset drops it. /v1/overrides set / list / delete; /v1/pipeline/{hash}/meta.
 func TestMaintRoutes(t *testing.T) {
 	s, mux, _ := flowServer(t)

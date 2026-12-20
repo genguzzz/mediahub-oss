@@ -325,6 +325,13 @@ func (s *S) batchSeason(ctx context.Context, job *autoJob, m *tmdb.Media, sn *in
 	}
 	set(func() { sr.Aired, sr.Have = len(want), nHave })
 	subscribe := func() string {
+		// any subscription of this season counts, whatever its start (the auto-subscribe helper starts a merged
+		// cour at 13)
+		if sn != nil {
+			if ex := s.Subs.Subscribed(m.TmdbID, *sn); ex != nil {
+				return fmt.Sprintf("已有订阅 #%d", ex.ID)
+			}
+		}
 		if job.DryRun {
 			return "将订阅（在播）"
 		}
