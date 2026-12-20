@@ -83,12 +83,6 @@ func TestRoutes(t *testing.T) {
 	if code, _ := call(t, mux, "GET", "/v1/qb?filter=bogus", ""); code != 400 {
 		t.Errorf("qb filter: %d", code)
 	}
-	if code, m := call(t, mux, "GET", "/v1/ai/settings", ""); code != 200 || m["configured"] != false {
-		t.Errorf("ai settings: %d %v", code, m)
-	}
-	if code, _ := call(t, mux, "POST", "/v1/ai/chat", "{}"); code != 501 {
-		t.Errorf("ai chat: %d", code)
-	}
 	if code, m := call(t, mux, "GET", "/v1/system/status", ""); code != 200 || len(m["deps"].([]any)) != 7 {
 		t.Errorf("status: %d %v", code, m)
 	}

@@ -98,7 +98,7 @@ Emby、OpenList、go-emby2openlist、网关、qBittorrent、Prowlarr、FlareSolv
 - **插件维护接口**（没有 App 界面）：`/rename_folder`、`/anime/tmdb_renumber`、`/batch`、`/task_meta`、`/override`、`/policy`。选片策略改用 `POLICY` 或 `settings.policy`。
 - **自动补字幕**（sub_share）和**字幕安装**（`/subtitles/install`）。在线字幕搜索已经有了。
 - **合并季、绝对集号换算的全部细节**：目前只处理了季中途开播时的集数偏移。
-- **AI 助手**（`/v1/ai/*`）、**UGC**（B 站、YouTube）、**豆瓣相关推荐**。
+- **UGC**（B 站、YouTube）、**豆瓣相关推荐**。AI 助手已移植（`internal/ai`，见 [AI.md](AI.md)），只是用到这两样的工具会返回这里的说明。
 
 这些接口返回 501 和中文说明，App 里对应功能会显示错误，不会崩溃。
 

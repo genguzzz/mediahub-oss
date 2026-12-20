@@ -81,6 +81,13 @@ type Config struct {
 	SessionDays    int    // SESSION_DAYS: a session ends after this many days without use
 	CookieInsecure bool   // COOKIE_INSECURE=1: session cookie without Secure (plain-HTTP LAN only)
 	TrustProxy     bool   // TRUST_PROXY=1: client IP for rate limits from X-Forwarded-For / X-Real-IP
+
+	// AI assistant (internal/ai): the model runs in agentd, the host's shared Claude Agent SDK runtime.
+	AgentdURL   string // AGENTD_URL, default http://127.0.0.1:8795
+	AgentdToken string // AGENTD_TOKEN: this app's tenant token; empty = the assistant answers "not configured"
+	AIModel     string // AI_MODEL / AI_EFFORT / AI_WEB_SEARCH: defaults; the app's stored settings win
+	AIEffort    string
+	AIWebSearch bool
 }
 
 func env(k, def string) string {
@@ -151,6 +158,11 @@ func Load() (*Config, error) {
 	c.SessionDays, _ = strconv.Atoi(env("SESSION_DAYS", "30"))
 	c.CookieInsecure = os.Getenv("COOKIE_INSECURE") == "1"
 	c.TrustProxy = os.Getenv("TRUST_PROXY") == "1"
+	c.AgentdURL = strings.TrimRight(env("AGENTD_URL", "http://127.0.0.1:8795"), "/")
+	c.AgentdToken = strings.TrimSpace(os.Getenv("AGENTD_TOKEN"))
+	c.AIModel = strings.TrimSpace(os.Getenv("AI_MODEL"))
+	c.AIEffort = strings.TrimSpace(os.Getenv("AI_EFFORT"))
+	c.AIWebSearch = os.Getenv("AI_WEB_SEARCH") != "0"
 	for _, s := range strings.Split(os.Getenv("EXCLUDE_INDEXERS"), ",") {
 		if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
 			c.ExcludeIndexers = append(c.ExcludeIndexers, n)

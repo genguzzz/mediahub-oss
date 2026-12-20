@@ -5,8 +5,10 @@ package server
 
 import (
 	"context"
-	"github.com/genguzzz/mediahub-oss/server-go/internal/adult"
 	"net/http"
+
+	"github.com/genguzzz/mediahub-oss/server-go/internal/adult"
+	"github.com/genguzzz/mediahub-oss/server-go/internal/ai"
 
 	"github.com/genguzzz/mediahub-oss/server-go/internal/catalog"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/clients"
@@ -87,6 +89,7 @@ func Register(ctx context.Context, mux *http.ServeMux, cfg *config.Config, st *s
 	s.registerDownloaders(mux)
 	s.registerMisc(mux)
 	s.registerOverview(mux)
+	ai.New(cfg, mux).Register(mux)
 
 	go s.Pipe.Loop(ctx)
 	go s.Subs.Loop(ctx)

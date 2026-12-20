@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/coder/websocket v1.8.16
+	github.com/genguzzz/agentd/clients/go v0.1.0
 	github.com/dlclark/regexp2 v1.12.0
 	golang.org/x/net v0.65.0
 	golang.org/x/text v0.45.0

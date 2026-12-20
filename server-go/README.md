@@ -34,6 +34,7 @@ iPhone 影库 / 浏览器 ──HTTPS──▶ mediahub (Go, :8793)
 | `internal/adult` | AV（番号/磁力 → 115 → MDC 收件箱 → MDC 刮削结果 → 原片挪到 `AV/<演员>/<番号>/`）与里番（Bangumi 识别 → `里番/<中文名> [bangumiid=N]/Season 1`），走同一条流水线；追更目录 + sukebei RSS（`HENTAI_AUTO=1`） | `adult.py`、`hub.py` AV/里番部分 |
 | `internal/subscribe` | 订阅存储、每集状态、定时搜索、RSS 检查（`rss.go`）、自动订阅新番与守卫（`auto.go`） | MP 订阅 + RSS、自动订阅助手、插件订阅守卫 |
 | `internal/testfake` | 测试用的 Prowlarr / TMDb / 115 / OpenList / qBittorrent / Bangumi 假服务 | — |
+| `internal/ai` | AI 助手 `/v1/ai/*`、`/admin/ai/settings`：模型在 agentd 里跑（`AGENTD_URL` / `AGENTD_TOKEN`），每轮的工具经 `/internal/mcp/<令牌>`（只答 127.0.0.1）交给 agentd，工具在进程内经 mux 调本服务的 `/v1` 路由；对话、记忆、设置沿用 Node 版的 `DATA_DIR/ai/` 文件（[docs/AI.md](../docs/AI.md)） | `server/src/ai/*` |
 | `internal/subsearch` | 在线字幕：迅雷（免密钥）、射手网（可选 `ASSRT_TOKEN`）、sub_share（直接读 GitHub，只收动画）；字幕按时间读成文本 | `subsearch.ts`、`assrt.ts`、`subtitles.ts`、插件 `subs.py` 的查找部分 |
 | `internal/catalog` | 在线源目录与解析播放 | `server/src/catalog/*`、`egress.ts` |
 | `internal/updates`、`internal/images` | Expo OTA、图片代理与缓存 | `updates.ts`、`images.ts` |
@@ -46,14 +47,14 @@ iPhone 影库 / 浏览器 ──HTTPS──▶ mediahub (Go, :8793)
 
 ## 数据
 
-`$DATA_DIR/mediahub.db`（SQLite，WAL）：集合 `tasks`（以 info hash 为键，字段沿用插件任务结构）、`subs`、`subs_ended`（删除或完成过的订阅，自动订阅不再加回来）、`blacklist`、`settings`、`sessions`（登录会话，以令牌的 SHA-256 为键）、`invites`（邀请码）、`userprefs`（每个 Emby 用户的设置）；表 `events`（每个任务最近 60 条）。`$DATA_DIR` 下还有沿用 Node 版的文件：`stats/`、`events/`（埋点）、`logs/`、`feedback/`、`cache-control.json`、`app-config.json`，所以可以直接把旧的 DATA_DIR 挂进来。
+`$DATA_DIR/mediahub.db`（SQLite，WAL）：集合 `tasks`（以 info hash 为键，字段沿用插件任务结构）、`subs`、`subs_ended`（删除或完成过的订阅，自动订阅不再加回来）、`blacklist`、`settings`、`sessions`（登录会话，以令牌的 SHA-256 为键）、`invites`（邀请码）、`userprefs`（每个 Emby 用户的设置）；表 `events`（每个任务最近 60 条）。`$DATA_DIR` 下还有沿用 Node 版的文件：`stats/`、`events/`（埋点）、`logs/`、`feedback/`、`ai/`（AI 对话、记忆、设置）、`cache-control.json`、`app-config.json`，所以可以直接把旧的 DATA_DIR 挂进来。
 
 ## 进度
 
 改造的来龙去脉、切换步骤和提交记录见 [docs/GO_SERVER.md](../docs/GO_SERVER.md)。
 
-- **已有**：App 的全部主要 `/v1` 接口；TMDb 搜索/详情/发现（TMDb 榜单 + Bangumi 每日放送；api.bgm.tv 从服务器要 15–25 秒且偶尔 502，所以保留上一次取到的放送表，超过 6 小时在后台刷新，失败时记日志并继续用旧的）；渐进资源搜索 + 选片打分；影视、AV、里番入库（115 离线、NAS 缓冲、strm、Emby 确认）、任务列表/事件/重试/取消/删除/黑名单/换资源；订阅、RSS、自动订阅新番；在线字幕搜索；在线源目录；OTA；Emby 账号与邀请；Web 界面（浏览、播放器、Emby 管理、发现、搜索入库、订阅、任务、健康）；Dockerfile。
-- **还没有**（接口返回 501 和中文说明，App 里显示错误而不是崩溃）：合并季/绝对集号换算的全部细节、自动补字幕（sub_share）、字幕安装（`POST /v1/emby/item/{id}/subtitles/install`）、豆瓣相关推荐、AI 助手（`/v1/ai/*`）、UGC（B 站 / YouTube）、插件维护接口；iOS 壳（Capacitor）还没做。
+- **已有**：App 的全部主要 `/v1` 接口；TMDb 搜索/详情/发现（TMDb 榜单 + Bangumi 每日放送；api.bgm.tv 从服务器要 15–25 秒且偶尔 502，所以保留上一次取到的放送表，超过 6 小时在后台刷新，失败时记日志并继续用旧的）；渐进资源搜索 + 选片打分；影视、AV、里番入库（115 离线、NAS 缓冲、strm、Emby 确认）、任务列表/事件/重试/取消/删除/黑名单/换资源；订阅、RSS、自动订阅新番；在线字幕搜索；在线源目录；AI 助手（经 agentd）；OTA；Emby 账号与邀请；Web 界面（浏览、播放器、Emby 管理、发现、搜索入库、订阅、任务、健康）；Dockerfile。
+- **还没有**（接口返回 501 和中文说明，App 里显示错误而不是崩溃）：合并季/绝对集号换算的全部细节、自动补字幕（sub_share）、字幕安装（`POST /v1/emby/item/{id}/subtitles/install`）、豆瓣相关推荐、UGC（B 站 / YouTube；AI 助手里用到它们的工具会说明还不能用）、插件维护接口；iOS 壳（Capacitor）还没做。
 
 ## AV 与里番
 

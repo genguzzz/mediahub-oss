@@ -27,7 +27,7 @@ import (
 )
 
 // Misc routes: usage events, play stats, uploaded logs, feedback, cache control and the remote app config,
-// dependency status, and the phase-2 stubs (AI, UGC, Douban). Files under DATA_DIR keep the Node server's layout
+// dependency status, and the phase-2 stubs (UGC, Douban). Files under DATA_DIR keep the Node server's layout
 // (server/src/server.ts), so existing data carries over.
 func (s *S) registerMisc(mux *http.ServeMux) {
 	// ---------- cache control + remote config (cacheControl.ts / appConfig.ts) ----------
@@ -100,17 +100,6 @@ func (s *S) registerMisc(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/feedback", j(s.adminFeedback))
 
 	// ---------- phase 2 ----------
-	// The app reads /v1/ai/settings for Settings → AI 助手: answer "not configured" so it shows AI as unavailable.
-	aiOff := func(w http.ResponseWriter, r *http.Request) (any, error) {
-		return map[string]any{"configured": false, "apiKey": "", "apiKeyFrom": nil, "baseUrl": "", "baseUrlFrom": nil, "proxy": nil}, nil
-	}
-	mux.HandleFunc("GET /v1/ai/settings", j(aiOff))
-	mux.HandleFunc("GET /admin/ai/settings", j(aiOff))
-	for _, p := range []string{"PUT /v1/ai/settings", "PUT /admin/ai/settings", "GET /v1/ai/options", "POST /v1/ai/chat", "GET /v1/ai/chats",
-		"GET /v1/ai/chats/{id}", "DELETE /v1/ai/chats/{id}", "GET /v1/ai/chats/{id}/stream", "POST /v1/ai/chats/{id}/stop",
-		"GET /v1/ai/notes", "POST /v1/ai/notes", "DELETE /v1/ai/notes/{id}", "POST /v1/ai/phone/{rid}"} {
-		mux.HandleFunc(p, notYet("AI 助手"))
-	}
 	for _, p := range []string{"search", "comments", "transcript", "creators", "live", "uploads"} {
 		mux.HandleFunc("GET /v1/ugc/"+p, notYet("视频站搜索"))
 	}
