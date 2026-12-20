@@ -77,7 +77,22 @@ type autoJob struct {
 	Results  []*workRec `json:"results"`
 }
 
+// autoJobs: job id → *autoJob, kept for the app to read the result; finished jobs older than a day are dropped
+// when the next job starts.
 var autoJobs sync.Map
+
+func pruneAutoJobs(before int64) {
+	autoJobs.Range(func(k, v any) bool {
+		j := v.(*autoJob)
+		j.mu.Lock()
+		old := j.Status == "done" && j.Finished < before
+		j.mu.Unlock()
+		if old {
+			autoJobs.Delete(k)
+		}
+		return true
+	})
+}
 
 // view copies the records under the lock (the workers keep writing them while the answer is encoded); their
 // slices and maps are only ever replaced, never changed in place, so a shallow copy of each record is enough.
@@ -138,6 +153,7 @@ func (s *S) registerBatch(mux *http.ServeMux) {
 		for _, it := range items {
 			job.Results = append(job.Results, &workRec{Item: it, Seasons: []*seasonRec{}})
 		}
+		pruneAutoJobs(time.Now().Add(-24 * time.Hour).Unix())
 		autoJobs.Store(job.ID, job)
 		go s.runBatch(job)
 		slog.Info("ingest auto", "mod", "server", "count", len(items), "job", job.ID, "mode", b.Mode, "dry", b.DryRun)

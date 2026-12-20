@@ -139,6 +139,25 @@ func TestAutoIngestKeepsExistingSubscription(t *testing.T) {
 	}
 }
 
+// A new job drops finished jobs older than a day; running and recent ones stay.
+func TestAutoJobsPruned(t *testing.T) {
+	old := time.Now().Add(-25 * time.Hour).Unix()
+	autoJobs.Store("0000aaaa", &autoJob{ID: "0000aaaa", Status: "done", Finished: old})
+	autoJobs.Store("0000bbbb", &autoJob{ID: "0000bbbb", Status: "running", Started: old})
+	autoJobs.Store("0000cccc", &autoJob{ID: "0000cccc", Status: "done", Finished: time.Now().Unix()})
+	t.Cleanup(func() {
+		for _, k := range []string{"0000aaaa", "0000bbbb", "0000cccc"} {
+			autoJobs.Delete(k)
+		}
+	})
+	pruneAutoJobs(time.Now().Add(-24 * time.Hour).Unix())
+	for k, want := range map[string]bool{"0000aaaa": false, "0000bbbb": true, "0000cccc": true} {
+		if _, ok := autoJobs.Load(k); ok != want {
+			t.Errorf("%s kept=%v", k, ok)
+		}
+	}
+}
+
 // Emby failing: the season is reported as unreadable and nothing is downloaded (an empty library would mean
 // re-downloading the whole season).
 func TestAutoIngestEmbyError(t *testing.T) {
