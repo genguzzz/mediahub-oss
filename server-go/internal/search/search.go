@@ -1,6 +1,6 @@
 // Package search: progressive resource search (hub.py 渐进搜索). A search is a set of (source, keyword) pairs —
-// smart mode: the work's keywords × Prowlarr indexers (+ the anime direct sources for Japanese animation), raw
-// mode: given keywords × picked sources. Each pair pages on its own; results merge as each answers and are scored
+// smart mode: the work's keywords × Prowlarr indexers, or for an animated series only the anime direct sources
+// (one pass covers every season; hub._stream_setup's plan.direct), raw mode: given keywords × picked sources. Each pair pages on its own; results merge as each answers and are scored
 // by the selection policy. Identical searches share one job (reused 10 min unless force); the last viewer
 // leaving cancels it. Poll blocks until the version changes (the SSE route pushes each change).
 package search
@@ -146,7 +146,8 @@ type Job struct {
 	season    *int
 	keywords  []string
 	sources   []string
-	t0        time.Time
+	t0        time.Time     // when the current busy stretch (setup + first round, or a More round) started
+	spent     time.Duration // searching time of the finished stretches: elapsed is the search's own duration, not the job's age
 	touched   time.Time
 	v, rv     int
 	busy      bool
@@ -270,6 +271,15 @@ func (e *Engine) Start(p Params) (string, bool, error) {
 	return jid, false, nil
 }
 
+// elapsed: seconds the search itself has taken (a reused finished job reports its search time, not its age).
+func (j *Job) elapsed() float64 {
+	d := j.spent
+	if j.busy {
+		d += time.Since(j.t0)
+	}
+	return float64(int(d.Seconds()*10)) / 10
+}
+
 func (j *Job) bump() {
 	j.v++
 	close(j.changed)
@@ -304,7 +314,7 @@ func (e *Engine) More(id string) (map[string]any, error) {
 		}
 	}
 	if len(todo) > 0 {
-		j.busy, j.touched = true, time.Now()
+		j.busy, j.touched, j.t0 = true, time.Now(), time.Now()
 	}
 	j.mu.Unlock()
 	if len(todo) > 0 {
@@ -344,7 +354,7 @@ func (e *Engine) run(ctx context.Context, j *Job) {
 		if len(s) > 200 {
 			s = s[:200]
 		}
-		j.err, j.busy = &s, false
+		j.err, j.busy, j.spent = &s, false, j.spent+time.Since(j.t0)
 		j.bump()
 		j.mu.Unlock()
 		return
@@ -355,20 +365,19 @@ func (e *Engine) run(ctx context.Context, j *Job) {
 	e.round(ctx, j, todo)
 }
 
-func isAnime(m *tmdb.Media) bool {
-	anim := false
+// animeDirect: an animated series is searched on the anime direct sources only, not through Prowlarr (the
+// plugin's _anime_direct): they carry the fansub releases in seconds, while the general indexers add slow,
+// off-topic ones (E-Hentai) and push a candidates search past the app's timeout.
+func animeDirect(kind string, m *tmdb.Media) bool {
+	if kind != "tv" {
+		return false
+	}
 	for _, g := range m.Genres {
 		if g.ID == 16 {
-			anim = true
+			return true
 		}
 	}
-	jp := m.OriginalLang == "ja"
-	for _, c := range m.OriginCountry {
-		if c == "JP" {
-			jp = true
-		}
-	}
-	return anim && jp
+	return false
 }
 
 func (e *Engine) setup(ctx context.Context, j *Job) error {
@@ -421,10 +430,9 @@ func (e *Engine) setup(ctx context.Context, j *Job) error {
 		}
 		qs := policy.Queries(policy.Target{Keyword: m.Title, Title: m.Title, OriginalTitle: m.OriginalTitle, EnTitle: m.EnTitle, Year: m.Year, Names: m.Names, Seasons: seasons}, 10)
 		j.queries = qs
-		if isAnime(m) {
+		if animeDirect(j.kind, m) {
 			pairs = append(pairs, &pair{Name: "直连 Nyaa / Mikan", Kind: "anime", State: "queued"})
-		}
-		if e.d.Prowlarr.Configured() {
+		} else if e.d.Prowlarr.Configured() {
 			ids, names, note := e.d.Prowlarr.Usable(ctx, nil)
 			if note != "" {
 				j.notes = append(j.notes, note)
@@ -463,7 +471,7 @@ func (e *Engine) setup(ctx context.Context, j *Job) error {
 					pairs = append(pairs, &pair{Name: names[id], Kind: "prowlarr", Q: q, IID: id, State: "queued"})
 				}
 			}
-		} else if len(pairs) == 0 {
+		} else {
 			j.notes = append(j.notes, "没有配置 Prowlarr，只搜了直连源")
 			for _, q := range qs[:min(2, len(qs))] {
 				for _, id := range indexer.DefaultDirect {
@@ -578,6 +586,79 @@ func identity(m *tmdb.Media, title string) bool {
 	return false
 }
 
+// releaseSeasons: the seasons a release title names, S02E05 included (TitleSeasons leaves that form to the
+// episode parser), then a digit right after the work's name (「上低音号2」).
+func releaseSeasons(title string, names []string) []int {
+	ss := policy.TitleSeasons(title)
+	for _, m := range policy.FindAll(`(?i)\bS(\d{1,2})\s*E\d`, title) {
+		n, _ := strconv.Atoi(m[1])
+		if !slices.Contains(ss, n) {
+			ss = append(ss, n)
+		}
+	}
+	if len(ss) == 0 {
+		if n := policy.NameSeason(title, names); n != 0 {
+			ss = []int{n}
+		}
+	}
+	return ss
+}
+
+// seasonFits is MoviePilot's season match the plugin's smart search ran every result through
+// (TorrentHelper.match_season_episodes): a release naming no season is season 1, so a 「[01-13 合集]」 of the
+// first season is not offered for the second. A multi-season pack counts when it holds the season (the policy
+// marks the extra seasons down).
+func seasonFits(title string, season int, names []string) bool {
+	ss := releaseSeasons(title, names)
+	if len(ss) == 0 {
+		ss = []int{1}
+	}
+	return slices.Contains(ss, season)
+}
+
+// absEpToken: where a single episode number sits in a release title (the plugin's _EP_TOKEN), {n} = the number.
+var absEpToken = []string{`(?<=\[)0*{n}(?=(?:v\d)?\])`, `(?<=\s-\s)0*{n}(?=(?:v\d)?(?:\s|\[|\(|\.|$))`, `(?<=第)0*{n}(?=[集话話])`, `(?<=[Ee])0*{n}(?!\d)`}
+
+// relabelAbs rewrites an absolute episode number into this season's (the plugin's _target_filter + _relabel_abs):
+// 「[LoliHouse] 杀手旅店 - 24」 for season 2 after a 13-episode season 1 → 「… - 11 … S02」, so the season match
+// and the library counts see S2E11. Only a single episode above this season's count that fits right after the
+// earlier seasons is rewritten.
+func relabelAbs(title string, season int, counts map[int]int) string {
+	n := counts[season]
+	prev := 0
+	for k, v := range counts {
+		if k > 0 && k < season {
+			prev += v
+		}
+	}
+	eps := indexer.ParseTitle(title).Episodes
+	if season < 2 || n == 0 || prev == 0 || len(eps) != 1 {
+		return title
+	}
+	if ss := releaseSeasons(title, nil); len(ss) > 1 || (len(ss) == 1 && ss[0] != season) {
+		return title
+	}
+	ep := eps[0]
+	if ep <= n || ep-prev < 1 || ep-prev > n {
+		return title
+	}
+	for _, tok := range absEpToken {
+		rx := policy.Rx(strings.ReplaceAll(tok, "{n}", strconv.Itoa(ep)))
+		if rx == nil {
+			continue
+		}
+		if m, _ := rx.FindStringMatch(title); m != nil {
+			rs := []rune(title) // regexp2 indexes runes
+			t := string(rs[:m.Index]) + fmt.Sprintf("%02d", ep-prev) + string(rs[m.Index+m.Length:])
+			if !policy.Match(`(?i)\bS\d{1,2}(?:E\d+)?\b|season\s*\d|第.{1,2}季|\d+(?:st|nd|rd|th)\s*season`, t) {
+				t = fmt.Sprintf("%s S%02d", t, season)
+			}
+			return t
+		}
+	}
+	return title
+}
+
 func (e *Engine) absorb(j *Job, rows []indexer.Row, p *pair) int {
 	src, kind := "prowlarr", "prowlarr"
 	if p.Kind == "direct" {
@@ -592,17 +673,10 @@ func (e *Engine) absorb(j *Job, rows []indexer.Row, p *pair) int {
 			if !identity(j.media, r.Title) {
 				continue
 			}
-			if j.kind == "tv" && j.season != nil && !j.merged() {
-				if ss := policy.TitleSeasons(r.Title); len(ss) > 0 {
-					hit := false
-					for _, s := range ss {
-						if s == *j.season {
-							hit = true
-						}
-					}
-					if !hit {
-						continue
-					}
+			if j.kind == "tv" && j.season != nil && *j.season > 0 && !j.merged() {
+				r.Title = relabelAbs(r.Title, *j.season, j.media.SeasonEpisodes())
+				if !seasonFits(r.Title, *j.season, j.media.Names) {
+					continue
 				}
 			}
 		}
@@ -818,7 +892,7 @@ func (e *Engine) round(ctx context.Context, j *Job, todo []*pair) {
 			bad = append(bad, fmt.Sprintf("%s「%s」%s", p.Name, p.Q, p.State))
 		}
 	}
-	j.busy, j.touched = false, time.Now()
+	j.busy, j.touched, j.spent = false, time.Now(), j.spent+time.Since(j.t0)
 	j.bump()
 	n := len(j.items)
 	j.mu.Unlock()
@@ -897,7 +971,7 @@ func (e *Engine) Poll(ctx context.Context, id string, v, rv int, wait time.Durat
 		notice = strings.Join(j.notes, "；")
 	}
 	out := map[string]any{"ok": true, "job": id, "v": j.v, "rv": j.rv, "busy": j.busy, "round": j.round, "cancelled": j.cancelled,
-		"more": more, "elapsed": float64(int(time.Since(j.t0).Seconds()*10)) / 10, "error": j.err, "notice": notice, "tasks": tasks}
+		"more": more, "elapsed": j.elapsed(), "error": j.err, "notice": notice, "tasks": tasks}
 	if v == j.v || (rv == j.rv && j.rv > 0) {
 		return out
 	}

@@ -74,6 +74,9 @@ func ParseTitle(t string) Meta {
 	if ss := policy.TitleSeasons(t); len(ss) > 0 {
 		s := ss[0]
 		m.Season = &s
+	} else if se := policy.Find(`(?i)\bS(\d{1,2})\s*E\d`, t); se != nil {
+		s, _ := strconv.Atoi(se[1])
+		m.Season = &s
 	}
 	m.Episodes = parseEpisodes(t)
 	var parts []string
@@ -112,6 +115,8 @@ func parseEpisodes(t string) []int {
 		n, _ := strconv.Atoi(m[1])
 		return []int{n}
 	}
+	// the season number is not an episode: 「Hotel Inhumans Season 2 - 12」 is episode 12, not 2-12
+	t = policy.Replace(`(?i)\bseason\s*\d{1,2}\b|\b\d{1,2}(?:st|nd|rd|th)\s+season\b`, t, "Season")
 	if m := policy.Find(`(?i)\bE[Pp]?(\d{1,4})\s*-\s*E?[Pp]?(\d{1,4})\b`, t); m != nil {
 		if r := rangeOf(m[1], m[2]); r != nil {
 			return r

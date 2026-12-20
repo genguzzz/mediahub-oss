@@ -673,15 +673,17 @@ func (s *S) candidates(ctx context.Context, h string) map[string]any {
 	if err != nil {
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
-	snap := s.Search.Collect(ctx, jid, 60*time.Second, true)
+	// the plugin's budget (hub.search, 40 s): what has not answered by then stays out, well inside the app's 95 s
+	snap := s.Search.Collect(ctx, jid, 40*time.Second, true)
 	items, _, _ := s.Search.Results(jid)
 	eps := t.Meta.Ints("episodes")
 	if len(eps) == 0 && kind == "tv" {
 		eps = indexer.ParseTitle(first(t.Name, t.Title)).Episodes
 	}
+	off, _ := t.Meta.Int("ep_offset")
 	want := map[int]bool{}
 	for _, e := range eps {
-		want[e] = true
+		want[e], want[e+off] = true, true // a merged season's release numbers either way
 	}
 	bl := s.Pipe.Blacklist()
 	rows := []map[string]any{}

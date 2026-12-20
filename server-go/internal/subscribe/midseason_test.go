@@ -30,7 +30,7 @@ func TestMidSeasonSubscriptionNumbers(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			m, w := newManager(t, AutoConfig{})
 			ctx := context.Background()
-			w.AddTV(661, "Mid Show", "Mid Show", day(-400), map[int]int{1: 24}, 16)
+			w.AddTV(661, "Mid Show", "Mid Show", day(-400), map[int]int{1: 24}) // not animated: an anime searches the real direct sources
 			w.AddRelease(testfake.Release{Title: c.title, Hash: hashOf(5), Size: c.size})
 			one := 1
 			out, err := m.create(ctx, 661, "tv", "Mid Show", "", &one, 13, "app", false)
