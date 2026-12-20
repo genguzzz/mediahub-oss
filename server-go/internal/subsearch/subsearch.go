@@ -31,15 +31,15 @@ import (
 
 // Result is one subtitle file or pack; the JSON shape of the Node server's SubResult.
 type Result struct {
-	Source      string `json:"source"`
-	Provider    string `json:"provider"` // xunlei | assrt | sub_share
-	Name        string `json:"name"`
-	Lang        string `json:"lang"`
-	Format      string `json:"format"`
-	Pack        bool   `json:"pack,omitempty"`
-	Release     string `json:"release,omitempty"`
-	DurationSec int    `json:"durationSec,omitempty"`
-	Match       string `json:"match,omitempty"` // episode | duration
+	Source      string  `json:"source"`
+	Provider    string  `json:"provider"` // xunlei | assrt | sub_share
+	Name        string  `json:"name"`
+	Lang        string  `json:"lang"`
+	Format      string  `json:"format"`
+	Pack        bool    `json:"pack,omitempty"`
+	Release     *string `json:"release,omitempty"` // assrt packs only; present there even when "" (as Node)
+	DurationSec int     `json:"durationSec,omitempty"`
+	Match       string  `json:"match,omitempty"` // episode | duration
 }
 
 // Query: names best first (the Chinese name, then original / English), season / episode for an episode, the
@@ -287,7 +287,7 @@ func (c *Client) Search(ctx context.Context, q Query) ([]Result, map[string]stri
 	epRe := episodeRx(q.Season, q.Episode)
 	for i := range all {
 		r := &all[i]
-		if epRe != nil && !r.Pack && (r.Provider == "sub_share" || epRe.MatchString(r.Name+" "+r.Release)) {
+		if epRe != nil && !r.Pack && (r.Provider == "sub_share" || epRe.MatchString(r.Name+" "+deref(r.Release))) {
 			r.Match = "episode"
 		} else if q.RuntimeSec > 0 && r.DurationSec > 0 && abs(r.DurationSec-q.RuntimeSec) < int(float64(q.RuntimeSec)*0.02) {
 			r.Match = "duration"
@@ -317,6 +317,13 @@ func (c *Client) Search(ctx context.Context, q Query) ([]Result, map[string]stri
 		all = all[:40]
 	}
 	return all, errs
+}
+
+func deref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
 
 func abs(n int) int {
@@ -493,7 +500,7 @@ func (c *Client) assrt(ctx context.Context, q Query) ([]Result, error) {
 			lang = x.Lang.Desc
 		}
 		out = append(out, Result{Source: "assrt:" + id, Provider: "assrt", Name: strings.TrimSpace(spaces.ReplaceAllString(x.NativeName, " ")),
-			Release: x.VideoName, Lang: lang, Format: x.Subtype, Pack: true})
+			Release: &x.VideoName, Lang: lang, Format: x.Subtype, Pack: true})
 	}
 	return out, nil
 }

@@ -122,7 +122,7 @@ func TestSearchFilm(t *testing.T) {
 			pack = &res[i]
 		}
 	}
-	if pack == nil || !pack.Pack || pack.Name != "龙猫" || pack.Release != "Totoro.1988.BluRay" {
+	if pack == nil || !pack.Pack || pack.Name != "龙猫" || pack.Release == nil || *pack.Release != "Totoro.1988.BluRay" {
 		t.Errorf("assrt pack: %+v", pack)
 	}
 }
