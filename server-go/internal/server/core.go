@@ -395,7 +395,7 @@ func people(d *tmdb.Media) []map[string]any {
 	}
 	for i, p := range d.Directors {
 		if i < 4 {
-			add(p, "导演", "crew")
+			add(p, tmdb.CrewRole[p.Job], "crew") // Node labelled all four 导演; an editor is shown as 剪辑
 		}
 	}
 	return out

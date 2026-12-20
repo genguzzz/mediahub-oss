@@ -144,6 +144,9 @@ func (m *Media) RuntimeMinutes() float64 {
 	return 0
 }
 
+// CrewRole: the crew jobs kept in Directors and how the detail page names them.
+var CrewRole = map[string]string{"Director": "导演", "Series Director": "导演", "Writer": "编剧", "Editor": "剪辑", "Producer": "制片"}
+
 // SeasonEpisodes: season → episode count (season 0 excluded).
 func (m *Media) SeasonEpisodes() map[int]int {
 	out := map[int]int{}
@@ -371,8 +374,10 @@ func (c *Client) Detail(ctx context.Context, kind string, id int) (*Media, error
 			}
 		}
 		m.Actors = d.Credits.Cast
+		// MoviePilot's directors (the Node server's 主创 list): Director / Writer / Editor / Producer from the show's
+		// credits — a series' credits rarely name a "Director" (that is per episode) — plus anime's Series Director
 		for _, p := range d.Credits.Crew {
-			if p.Job == "Director" {
+			if CrewRole[p.Job] != "" {
 				m.Directors = append(m.Directors, p)
 			}
 		}
