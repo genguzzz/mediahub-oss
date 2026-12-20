@@ -61,6 +61,15 @@ type Sub struct {
 	Created    int64   `json:"created"`
 }
 
+// season: a movie has none, whatever the record holds (a subscription carried over from MoviePilot, or converted
+// from a Bangumi entry, can keep a season 1).
+func (s *Sub) season() *int {
+	if s.Type == "movie" {
+		return nil
+	}
+	return s.Season
+}
+
 // View is the app's Subscription shape.
 func (s *Sub) View() map[string]any {
 	var lack any
@@ -78,7 +87,7 @@ func (s *Sub) View() map[string]any {
 	if s.LastUpdate != "" {
 		lastUpdate = s.LastUpdate
 	}
-	return map[string]any{"id": s.ID, "title": s.Title, "year": s.Year, "type": s.Type, "season": s.Season, "tmdbid": s.TmdbID,
+	return map[string]any{"id": s.ID, "title": s.Title, "year": s.Year, "type": s.Type, "season": s.season(), "tmdbid": s.TmdbID,
 		"source": "themoviedb", "poster": s.Poster, "state": s.State, "total": total, "lack": lack, "start": s.Start,
 		"lastSearch": lastSearch, "lastUpdate": lastUpdate, "by": s.By}
 }
@@ -446,7 +455,7 @@ func (m *Manager) Detail(ctx context.Context, id int) map[string]any {
 	if s.Season != nil {
 		season = *s.Season
 	}
-	sub := map[string]any{"id": s.ID, "name": s.Title, "year": s.Year, "season": s.Season, "source": "themoviedb", "mediaId": strconv.Itoa(s.TmdbID),
+	sub := map[string]any{"id": s.ID, "name": s.Title, "year": s.Year, "type": s.Type, "season": s.season(), "source": "themoviedb", "mediaId": strconv.Itoa(s.TmdbID),
 		"total": s.Total, "lack": s.Lack, "state": s.State, "user": s.By, "lastSearch": s.LastSearch, "lastUpdate": s.LastUpdate, "poster": s.Poster}
 	if m.PosterURL != nil {
 		sub["poster"] = m.PosterURL(s.Poster)
@@ -523,8 +532,13 @@ func (m *Manager) Detail(ctx context.Context, id int) map[string]any {
 			nAired++
 		}
 	}
-	return map[string]any{"ok": true, "warnings": warn, "sub": sub,
-		"tmdb": map[string]any{"id": s.TmdbID, "season": season, "offset": 0, "episodes": tmEps, "aired": nAired}, "episodes": eps}
+	tm := map[string]any{"id": s.TmdbID, "season": season, "offset": 0, "episodes": tmEps, "aired": nAired}
+	if s.Type == "movie" {
+		// the app reads tmdb as a series' season (「TMDb <id> S<season>」, 查看作品 opens the tv page): a movie has no
+		// TMDb season to show, as the Node server's movie subscriptions had none
+		tm = map[string]any{"id": nil, "season": nil, "offset": 0, "episodes": 0, "aired": 0}
+	}
+	return map[string]any{"ok": true, "warnings": warn, "sub": sub, "tmdb": tm, "episodes": eps}
 }
 
 func first(xs ...string) string {
