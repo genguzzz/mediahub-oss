@@ -53,7 +53,7 @@ Changed: `FLARESOLVERR_URL` has no default any more (it was `http://flaresolverr
 These answer 501 with a Chinese message, as before:
 
 - Plugin maintenance routes without an app screen: `/rename_folder`, `/anime/tmdb_renumber`, `/batch`, `/task_meta`, `/override`, `/policy` (the policy is `POLICY` / `settings.policy`).
-- Automatic subtitles (`sub_share`) and subtitle install (`/subtitles/install`; online subtitle search `/v1/subs/search|read|files` is in `internal/subsearch`).
+- Automatic subtitles (`sub_share`). Online subtitle search (`/v1/subs/search|read|files`) and subtitle install (`POST /v1/emby/item/{id}/subtitles/install`: beside the strm via OpenList, ASS timing checked against the audio with ffmpeg, then the Emby item is refreshed) are in `internal/subsearch` and `internal/server/subs_install.go`.
 - The full merged-season / absolute-episode mapping of `_plan` (only `ep_offset` for a mid-season start is used).
 
 ## Tests
