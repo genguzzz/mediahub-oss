@@ -30,6 +30,11 @@ func TestHistoryFromTasks(t *testing.T) {
 	s.Pipe.Adopt(strings.Repeat("b", 40), &pipeline.Task{Dir: "/115/Emby/动漫/杀手旅店/Season 1", Title: "[LoliHouse] 杀手旅店 [01-13 合集]", Name: "folder",
 		Added: now - 60, Status: "done", Meta: pipeline.Meta{"tmdbid": 276, "type": "电视剧", "title": "杀手旅店", "season": 1, "episodes": []any{1, 2, 3, 13},
 			"pick": map[string]any{"by": "manual", "title": "[LoliHouse] 杀手旅店 [01-13 合集]"}}}, "test")
+	// AV and 里番 downloads are not 影视 history (they have their own screens)
+	s.Pipe.Adopt(strings.Repeat("e", 40), &pipeline.Task{Dir: "/115/Emby/下载", Title: "magnet:?xt=urn:btih:eeee", Added: now + 10, Status: "done",
+		Meta: pipeline.Meta{"kind": "av", "title": "AV"}}, "test")
+	s.Pipe.Adopt(strings.Repeat("f", 40), &pipeline.Task{Dir: "/115/Emby/里番/X/Season 1", Title: "X - 01", Added: now + 20, Status: "done",
+		Meta: pipeline.Meta{"kind": "hentai", "title": "X"}}, "test")
 	_, m := call(t, mux, "GET", "/v1/history?page=1", "")
 	items, _ := m["items"].([]any)
 	if len(items) != 2 {

@@ -571,14 +571,23 @@ func rowKey(r indexer.Row) string {
 }
 
 // identity: does a release title belong to the work (smart mode)? Any of the work's names (normalised) in it.
+// For a series the short head before 「：」 counts too (seasons and arcs hang their subtitle there); for a movie it
+// does not — the head is the franchise (「Dune: Part Three」 → every Dune release), and a TV episode release
+// (S01E03) is never the movie.
 func identity(m *tmdb.Media, title string) bool {
+	movie := m.Kind() == "movie"
+	if movie && policy.Match(`(?i)\bS\d{1,2}\s*E\d{1,3}\b`, title) {
+		return false
+	}
 	t := policy.Norm(title)
 	for _, n := range append([]string{m.Title, m.OriginalTitle, m.EnTitle, m.TwTitle, m.HkTitle}, m.Names...) {
 		k := policy.Norm(n)
 		if len([]rune(k)) >= 2 && strings.Contains(t, k) {
 			return true
 		}
-		// short head before 「：」 etc.
+		if movie {
+			continue
+		}
 		if h := policy.Norm(policy.Split(`\s*[～~:：\-－—]\s*`, n)[0]); len([]rune(h)) >= 3 && strings.Contains(t, h) {
 			return true
 		}

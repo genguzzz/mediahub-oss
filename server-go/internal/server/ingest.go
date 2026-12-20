@@ -864,8 +864,12 @@ func (s *S) registerSubs(mux *http.ServeMux) {
 		}
 		tasks := s.Pipe.Load()
 		hs := make([]string, 0, len(tasks))
-		for h := range tasks {
-			hs = append(hs, h)
+		for h, t := range tasks {
+			// 下载记录 is the 影视 download history (MoviePilot's, before): AV / 里番 have their own screens, and the
+			// app's adult filter goes by library path, which an AV download (in the 115 下载 inbox) does not have
+			if k := t.Meta.Str("kind"); k != "av" && k != "hentai" {
+				hs = append(hs, h)
+			}
 		}
 		sort.Slice(hs, func(a, b int) bool { return tasks[hs[a]].Added > tasks[hs[b]].Added })
 		out := []map[string]any{}
