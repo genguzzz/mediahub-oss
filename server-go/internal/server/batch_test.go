@@ -95,7 +95,8 @@ func TestAutoIngestBatch(t *testing.T) {
 	for time.Now().Before(deadline) && !strings.Contains(strings.Join(w.Messages(), "\n"), "📋 批量入库完成（2 部") {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if all := strings.Join(w.Messages(), "\n"); !strings.Contains(all, "📋 批量入库完成（2 部") || !strings.Contains(all, "S1 已提交 1/1 个下载") {
+	if all := strings.Join(w.Messages(), "\n"); !strings.Contains(all, "📋 批量入库完成（2 部") || !strings.Contains(all, "S1 已提交 1/1 个下载") ||
+		strings.Contains(all, "开始下载") { // a batch pick is in the summary only
 		t.Fatalf("messages %q", w.Messages())
 	}
 }

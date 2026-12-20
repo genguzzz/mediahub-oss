@@ -25,9 +25,6 @@ func TestSendAndCheck(t *testing.T) {
 	if m := w.Messages(); len(m) != 1 || m[0] != "✅ 标题\n正文" || w.Sent[0].Chat != "-1009" {
 		t.Fatalf("sent %v", w.Sent)
 	}
-	if s := n.Sent(); len(s) != 1 || s[0] != "✅ 标题" {
-		t.Fatalf("Sent() %v", s)
-	}
 }
 
 // A wrong token fails without showing it; nil and unconfigured notifiers only log.
@@ -46,7 +43,7 @@ func TestErrorsAndOff(t *testing.T) {
 	var none *Notifier
 	none.Send("x", "y")
 	New("", "", "").Send("x", "y")
-	if none.Configured() || New("tok", "", "").Configured() || none.Sent() != nil {
+	if none.Configured() || New("tok", "", "").Configured() {
 		t.Fatal("configured without token + chat")
 	}
 	if e := redact("dial https://api/bot123:abc/sendMessage", "123:abc"); strings.Contains(e, "123:abc") {

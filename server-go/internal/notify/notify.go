@@ -25,8 +25,6 @@ type Notifier struct {
 	client      *http.Client
 	q           chan msg
 	once        sync.Once
-	mu          sync.Mutex
-	sent        []string // last titles, for tests and /admin
 }
 
 type msg struct{ title, text string }
@@ -99,12 +97,6 @@ func (n *Notifier) post(ctx context.Context, m msg) error {
 	if res.StatusCode != 200 || !out.OK {
 		return fmt.Errorf("telegram HTTP %d: %s", res.StatusCode, out.Description)
 	}
-	n.mu.Lock()
-	n.sent = append(n.sent, m.title)
-	if len(n.sent) > 50 {
-		n.sent = n.sent[len(n.sent)-50:]
-	}
-	n.mu.Unlock()
 	return nil
 }
 
@@ -123,16 +115,6 @@ func (n *Notifier) Check(ctx context.Context) error {
 		return fmt.Errorf("telegram HTTP %d（检查 NOTIFY_TELEGRAM_TOKEN）", res.StatusCode)
 	}
 	return nil
-}
-
-// Sent: titles delivered recently (newest last).
-func (n *Notifier) Sent() []string {
-	if n == nil {
-		return nil
-	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return append([]string(nil), n.sent...)
 }
 
 func redact(s, token string) string {
