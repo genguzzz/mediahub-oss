@@ -2,14 +2,13 @@
 // task's strm are written, each new episode without a Chinese subtitle — no .chs/.cht/.zh file next to the strm
 // and no Chinese subtitle stream in the video (ffprobe on one episode per release folder) — is looked up in
 // sub_share (anime only: github.com/foxofice/sub_share, via internal/subsearch). The first two episodes are checked
-// against the audio (voice activity vs. dialogue lines, cross-correlated over ±10 s); a median offset above 0.3 s
+// against the audio (subsearch.Offset: voice activity vs. dialogue lines over ±10 s); a median offset above 0.3 s
 // shifts every file. Files are written next to the strm as <name>.chs.<ext>; Emby picks them up as external
 // subtitles. One task at a time in the background (ffmpeg reads up to 10 minutes of audio); the result is a task
 // event in step "subs" and a 「🈶」 notification, failures included. Nothing retries.
 package autosubs
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -34,8 +33,8 @@ type Deps struct {
 	Root string // 115 media root (/115/Emby): the library is the folder below it
 	// Probe: does the video at url carry a Chinese subtitle stream? (nil, err) = could not tell.
 	Probe func(ctx context.Context, url string) (bool, error)
-	// Offset: the subtitle's best offset in seconds against the video's audio; ok=false = could not tell.
-	Offset func(ctx context.Context, url string, sub []byte) (float64, bool)
+	// Offset: the subtitle's best offset in seconds against the video's audio (subsearch.Offset); nil = could not tell.
+	Offset func(ctx context.Context, url string, sub []byte) (*float64, error)
 }
 
 type job struct {
@@ -55,7 +54,7 @@ func New(ctx context.Context, d Deps) *AutoSubs {
 		d.Probe = FFProbeCN
 	}
 	if d.Offset == nil {
-		d.Offset = FFOffset
+		d.Offset = subsearch.Offset
 	}
 	a := &AutoSubs{d: d, q: make(chan job, 200)}
 	go func() {
@@ -223,10 +222,12 @@ func (a *AutoSubs) Run(ctx context.Context, t *pipeline.Task, made []string) str
 		}
 		data[ep] = b
 		if i < 2 { // check the first two only and correct all by the median
-			if u, err := a.d.OL.SignURL(ctx, remoteOf[need[ep]], false); err == nil {
-				if o, ok := a.d.Offset(ctx, u, b); ok {
-					offs = append(offs, o)
-				}
+			if u, err := a.d.OL.SignURL(ctx, remoteOf[need[ep]], false); err != nil {
+				slog.Warn("autosubs: video link failed", "mod", "autosubs", "file", remoteOf[need[ep]], "err", err)
+			} else if o, err := a.d.Offset(ctx, u, b); err != nil {
+				slog.Warn("autosubs: timing check failed", "mod", "autosubs", "file", remoteOf[need[ep]], "err", err)
+			} else if o != nil {
+				offs = append(offs, *o)
 			}
 		}
 	}
@@ -241,7 +242,7 @@ func (a *AutoSubs) Run(ctx context.Context, t *pipeline.Task, made []string) str
 		src := files[ep]
 		ext := strings.ToLower(src[strings.LastIndex(src, ".")+1:])
 		if math.Abs(off) > 0.3 && (ext == "ass" || ext == "ssa") {
-			b = Shift(b, off)
+			b = subsearch.ShiftASS(b, off)
 		}
 		dst := strings.TrimSuffix(need[ep], ".strm") + ".chs." + ext
 		if err := a.d.OL.Put(ctx, dst, b); err != nil {
@@ -293,146 +294,4 @@ func HasCNStream(js []byte) bool {
 		}
 	}
 	return false
-}
-
-// FFOffset decodes up to 10 minutes of audio (8 kHz mono, voice band) and compares it with the dialogue lines.
-func FFOffset(ctx context.Context, url string, sub []byte) (float64, bool) {
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
-	var buf bytes.Buffer
-	cmd := exec.CommandContext(cctx, "ffmpeg", "-nostdin", "-loglevel", "error", "-t", "600", "-i", url,
-		"-vn", "-ac", "1", "-ar", "8000", "-af", "highpass=f=300,lowpass=f=3000", "-f", "s16le", "pipe:1")
-	cmd.Stdout = &buf
-	if err := cmd.Run(); err != nil {
-		slog.Warn("autosubs: ffmpeg failed", "mod", "autosubs", "err", err)
-		return 0, false
-	}
-	b := buf.Bytes()
-	pcm := make([]float64, len(b)/2)
-	for i := range pcm {
-		pcm[i] = float64(int16(uint16(b[2*i]) | uint16(b[2*i+1])<<8))
-	}
-	return Offset(pcm, sub)
-}
-
-var skipStyle = regexp.MustCompile(`(?i)^(op|ed|lrc|song|title|staff|comment)`)
-
-func assTime(x string) (float64, bool) {
-	p := strings.Split(strings.TrimSpace(x), ":")
-	if len(p) != 3 {
-		return 0, false
-	}
-	h, e1 := strconv.Atoi(p[0])
-	m, e2 := strconv.Atoi(p[1])
-	s, e3 := strconv.ParseFloat(p[2], 64)
-	if e1 != nil || e2 != nil || e3 != nil {
-		return 0, false
-	}
-	return float64(h*3600+m*60) + s, true
-}
-
-// Offset: 8 kHz PCM vs. the subtitle's Dialogue lines in 0.1 s frames; voice = frames above the 55th percentile
-// of log energy; the shift in [-10 s, 10 s] with the highest correlation (positive = the subtitle is early).
-func Offset(pcm []float64, sub []byte) (float64, bool) {
-	n := len(pcm) / 800
-	if n < 600 {
-		return 0, false
-	}
-	e := make([]float64, n)
-	for i := 0; i < n; i++ {
-		sum := 0.0
-		for _, x := range pcm[i*800 : (i+1)*800] {
-			sum += x * x
-		}
-		e[i] = math.Log1p(math.Sqrt(sum / 800))
-	}
-	th := percentile(e, 55)
-	v := make([]float64, n)
-	for i, x := range e {
-		if x > th {
-			v[i] = 1
-		}
-	}
-	s := make([]float64, n)
-	any := false
-	text := strings.TrimPrefix(string(sub), "\uFEFF")
-	for _, line := range strings.Split(text, "\n") {
-		if !strings.HasPrefix(line, "Dialogue") {
-			continue
-		}
-		p := strings.SplitN(line, ",", 10)
-		if len(p) < 10 || skipStyle.MatchString(p[3]) {
-			continue
-		}
-		a, ok1 := assTime(p[1])
-		b, ok2 := assTime(p[2])
-		if !ok1 || !ok2 {
-			continue
-		}
-		for k := max(int(a*10), 0); k < min(int(b*10), n); k++ {
-			s[k] = 1
-			any = true
-		}
-	}
-	if !any {
-		return 0, false
-	}
-	center(v)
-	center(s)
-	best, bestK := math.Inf(-1), 0
-	for k := -100; k <= 100; k++ {
-		sum := 0.0
-		for i := max(0, k); i < n+min(0, k); i++ {
-			sum += v[i] * s[i-k]
-		}
-		if sum > best {
-			best, bestK = sum, k
-		}
-	}
-	return float64(bestK) / 10, true
-}
-
-func center(x []float64) {
-	m := 0.0
-	for _, v := range x {
-		m += v
-	}
-	m /= float64(len(x))
-	for i := range x {
-		x[i] -= m
-	}
-}
-
-// percentile with linear interpolation (numpy's default).
-func percentile(x []float64, q float64) float64 {
-	s := append([]float64(nil), x...)
-	sort.Float64s(s)
-	pos := q / 100 * float64(len(s)-1)
-	lo := int(math.Floor(pos))
-	hi := min(lo+1, len(s)-1)
-	return s[lo] + (s[hi]-s[lo])*(pos-float64(lo))
-}
-
-// Shift moves every Dialogue line by secs (ASS / SSA), keeping a UTF-8 BOM.
-func Shift(sub []byte, secs float64) []byte {
-	f := func(x string) string {
-		v, ok := assTime(x)
-		if !ok {
-			return x
-		}
-		v = math.Max(0, v+secs)
-		return fmt.Sprintf("%d:%02d:%05.2f", int(v)/3600, int(v)%3600/60, math.Mod(v, 60))
-	}
-	text := strings.TrimPrefix(string(sub), "\uFEFF")
-	lines := strings.SplitAfter(text, "\n")
-	for i, line := range lines {
-		if strings.HasPrefix(line, "Dialogue:") {
-			p := strings.SplitN(line, ",", 4)
-			if len(p) == 4 {
-				p[1], p[2] = f(p[1]), f(p[2])
-				lines[i] = strings.Join(p, ",")
-			}
-		}
-	}
-	return append([]byte("\uFEFF"), strings.Join(lines, "")...)
 }

@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -81,7 +79,7 @@ func TestAutoSubsFromSubShare(t *testing.T) {
 	probes := 0
 	a := &AutoSubs{d: Deps{OL: ol, Subs: ghFake(t), Pipe: p, Root: "/115/Emby",
 		Probe:  func(ctx context.Context, u string) (bool, error) { probes++; return false, nil },
-		Offset: func(ctx context.Context, u string, b []byte) (float64, bool) { return 1.5, true }}}
+		Offset: func(ctx context.Context, u string, b []byte) (*float64, error) { o := 1.5; return &o, nil }}}
 	task := &pipeline.Task{Dir: dir, Meta: pipeline.Meta{"title": "测试番", "year": "2023", "season": 1.0, "type": "电视剧"}}
 	note := a.Run(ctx, task, made)
 	if !strings.Contains(note, "自动补中文字幕 2/2 集") || !strings.Contains(note, "测试番") || !strings.Contains(note, "时间轴已平移 +1.5s") {
@@ -112,7 +110,7 @@ func TestAutoSubsNotes(t *testing.T) {
 	task := &pipeline.Task{Dir: dir, Meta: pipeline.Meta{"title": "Drama", "year": "2023", "season": 1.0}}
 	mk := func(cn bool, err error) *AutoSubs {
 		return &AutoSubs{d: Deps{OL: ol, Subs: ghFake(t), Pipe: p, Root: "/115/Emby",
-			Probe: func(context.Context, string) (bool, error) { return cn, err }, Offset: func(context.Context, string, []byte) (float64, bool) { return 0, false }}}
+			Probe: func(context.Context, string) (bool, error) { return cn, err }, Offset: func(context.Context, string, []byte) (*float64, error) { return nil, nil }}}
 	}
 	if n := mk(false, nil).Run(ctx, task, []string{stub}); n != "1 集没有中文字幕（非动画，sub_share 不覆盖）" {
 		t.Fatalf("not anime: %q", n)
@@ -125,25 +123,10 @@ func TestAutoSubsNotes(t *testing.T) {
 	}
 }
 
-func TestOffsetAndProbeParsing(t *testing.T) {
-	// voice from 3.0 s to 5.0 s every 10 s; the subtitle says 2.0 s → 4.0 s: it is 1 s early
-	n := 700
-	pcm := make([]float64, n*800)
-	var lines []string
-	for k := 0; k < n/100; k++ {
-		for i := (k*100 + 30) * 800; i < (k*100+50)*800; i++ {
-			pcm[i] = 3000 * math.Sin(float64(i))
-		}
-		lines = append(lines, "Dialogue: 0,0:"+two(k*10/60)+":"+two(k*10%60+2)+".00,0:"+two(k*10/60)+":"+two(k*10%60+4)+".00,Default,,0,0,0,,x")
-	}
-	off, ok := Offset(pcm, []byte(strings.Join(lines, "\n")))
-	if !ok || math.Abs(off-1.0) > 0.11 {
-		t.Fatalf("offset %v %v", off, ok)
-	}
+// The timing check itself is subsearch's (TestAlign there).
+func TestProbeParsing(t *testing.T) {
 	if !HasCNStream([]byte(`{"streams":[{"tags":{"language":"eng"}},{"tags":{"title":"简体中文"}}]}`)) ||
 		HasCNStream([]byte(`{"streams":[{"tags":{"language":"jpn"}}]}`)) {
 		t.Fatal("probe parsing")
 	}
 }
-
-func two(n int) string { return fmt.Sprintf("%02d", n) }
