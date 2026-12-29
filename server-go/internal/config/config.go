@@ -9,17 +9,23 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/genguzzz/mediahub-oss/server-go/internal/sso"
 )
 
 type Config struct {
 	Host, Port        string
 	DataDir, CacheDir string
 	AppToken          string
-	AdminToken        string
-	UpdatesDir        string
-	UpdatesBase       string
-	PublicURL         string // how phones reach this server (used for nothing secret; optional)
-	WebDir            string // optional: serve the web UI from disk instead of the embedded copy (development)
+	// Single sign-on (optional): SSO_ISSUER, SSO_CLIENT_ID, SSO_CLIENT_SECRET, SSO_OWNER, SSO_NAME. It signs in to one
+	// Emby account: SSO_EMBY_USER / SSO_EMBY_PASS, by default EMBY_USER / EMBY_PASS.
+	SSO                      sso.Config
+	SSOEmbyUser, SSOEmbyPass string
+	AdminToken               string
+	UpdatesDir               string
+	UpdatesBase              string
+	PublicURL                string // how phones reach this server (used for nothing secret; optional)
+	WebDir                   string // optional: serve the web UI from disk instead of the embedded copy (development)
 
 	TMDBKey      string // TMDb v3 API key or v4 read token
 	TMDBURL      string
@@ -117,6 +123,7 @@ func Load() (*Config, error) {
 		EmbyURL: strings.TrimRight(env("EMBY_URL", "http://emby:8096"), "/"), EmbyAPIKey: os.Getenv("EMBY_API_KEY"),
 		EmbyPublicURL: strings.TrimRight(env("EMBY_PUBLIC_URL", "https://emby.example.com:8920"), "/"),
 		EmbyUser:      os.Getenv("EMBY_USER"), EmbyPass: os.Getenv("EMBY_PASS"),
+		SSO: sso.FromEnv(os.Getenv, ""), SSOEmbyUser: os.Getenv("SSO_EMBY_USER"), SSOEmbyPass: os.Getenv("SSO_EMBY_PASS"),
 		EmbyLibRoot: strings.TrimRight(env("EMBY_LIB_ROOT", "/media/library"), "/"),
 
 		ProwlarrURL: strings.TrimRight(os.Getenv("PROWLARR_URL"), "/"), ProwlarrKey: os.Getenv("PROWLARR_API_KEY"),
@@ -165,6 +172,9 @@ func Load() (*Config, error) {
 		}
 	}
 	c.UserTemplate = os.Getenv("EMBY_USER_TEMPLATE")
+	if c.SSOEmbyUser == "" {
+		c.SSOEmbyUser, c.SSOEmbyPass = c.EmbyUser, c.EmbyPass
+	}
 	c.SessionDays, _ = strconv.Atoi(env("SESSION_DAYS", "30"))
 	c.CookieInsecure = os.Getenv("COOKIE_INSECURE") == "1"
 	c.TrustProxy = os.Getenv("TRUST_PROXY") == "1"

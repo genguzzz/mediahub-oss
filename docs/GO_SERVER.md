@@ -77,6 +77,7 @@ Emby、OpenList、go-emby2openlist、网关、qBittorrent、Prowlarr、FlareSolv
 - **新增**：
   - 订阅：`SUBSCRIBE_EVERY_MIN`、`RSS_EVERY_MIN`、`AUTO_SUBSCRIBE`、`SUBSCRIBE_MAX_TOTAL`、`SUBSCRIBE_BLOCK`。
   - 账号：`ADMIN_USERS`、`EMBY_USER_TEMPLATE`、`SESSION_DAYS`、`COOKIE_INSECURE`、`TRUST_PROXY`。
+  - 统一登录（可选，默认关闭）：`SSO_ISSUER`、`SSO_CLIENT_ID`、`SSO_CLIENT_SECRET`、`SSO_OWNER`（唯一允许登录的身份的 `sub`），回调地址 `<站点>/api/auth/sso/callback`；登录到 `SSO_EMBY_USER` / `SSO_EMBY_PASS` 指定的 Emby 账号，不填则用 `EMBY_USER` / `EMBY_PASS`。
   - 在线字幕：`ASSRT_TOKEN`。
   - AV / 里番：`MDC_URL`、`BANGUMI_TOKEN`、`HENTAI_AUTO`。
   - 通知：`NOTIFY_TELEGRAM_TOKEN`、`NOTIFY_TELEGRAM_CHAT`（填 MoviePilot「服务通知群」渠道用的那个 bot 和群），可选 `NOTIFY_PROXY`；自动补字幕 `AUTO_SUBS`（默认开）。

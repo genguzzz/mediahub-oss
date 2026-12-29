@@ -10,6 +10,7 @@ import (
 
 	"github.com/genguzzz/mediahub-oss/server-go/internal/emby"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/httpx"
+	"github.com/genguzzz/mediahub-oss/server-go/internal/sso"
 	"github.com/genguzzz/mediahub-oss/server-go/internal/store"
 )
 
@@ -19,6 +20,9 @@ func (s *Service) Register(mux *http.ServeMux) {
 	h := func(pattern string, fn httpx.Handler) { mux.HandleFunc(pattern, httpx.JSON(fn)) }
 	h("POST /v1/auth/login", s.login)
 	h("POST /v1/auth/register", s.register)
+	single := s.sso()
+	mux.Handle(sso.Path, single)
+	mux.Handle(sso.Path+"/", single)
 	h("POST /v1/auth/logout", s.logout)
 	h("GET /v1/auth/me", s.me)
 	h("PUT /v1/auth/prefs", s.putPrefs)
@@ -32,6 +36,23 @@ func (s *Service) Register(mux *http.ServeMux) {
 	h("DELETE /v1/embyadmin/users/{id}", s.deleteUser)
 	h("POST /v1/embyadmin/users/{id}/password", s.resetPassword)
 	h("POST /v1/embyadmin/users/{id}/disabled", s.setDisabled)
+}
+
+// sso signs one Emby account in through an OpenID Connect provider, off unless configured. Everything here acts with a
+// user's own Emby token, so the account's password is still needed, by the server only.
+func (s *Service) sso() *sso.Handler {
+	enter := func(w http.ResponseWriter, r *http.Request, asBearer bool) (any, error) {
+		return s.signIn(w, r, s.cfg.SSOEmbyUser, s.cfg.SSOEmbyPass, asBearer)
+	}
+	h, err := sso.New(s.cfg.SSO, sso.Options{
+		SignIn:       func(w http.ResponseWriter, r *http.Request) error { _, err := enter(w, r, false); return err },
+		AppToken:     func(r *http.Request) (any, error) { return enter(nil, r, true) },
+		AppRedirects: []string{"mediahub://sso"},
+	})
+	if err != nil {
+		log().Error("single sign-on stays off", "err", err)
+	}
+	return h
 }
 
 type credentials struct {

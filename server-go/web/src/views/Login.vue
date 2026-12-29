@@ -22,6 +22,10 @@ const server = ref(savedServer())
 const msg = ref(store.loginMessage)
 const busy = ref(false)
 const form = ref<HTMLFormElement>()
+/** What the button of the sign-in service says, when the server has one set up (web only). */
+const sso = ref('')
+if (!isNative) fetch('/api/auth/sso').then((r) => (r.ok ? r.json() : null)).then((v) => v?.enabled && (sso.value = v.name ? `使用 ${v.name} 登录` : '统一登录')).catch(() => {})
+const withSSO = () => location.assign('/api/auth/sso/start')
 /** Focus the first field of the mode (the server address in the app is filled once and kept). */
 const focusFirst = () => form.value?.querySelector<HTMLInputElement>('input[data-first]')?.focus()
 onMounted(focusFirst)
@@ -80,6 +84,7 @@ const action = computed(() => (mode.value === 'register' ? (busy.value ? '正在
       </template>
 
       <button class="btn primary lg" type="submit" :disabled="busy || !ready">{{ mode === 'token' ? (busy ? '正在验证…' : '进入影库') : action }}</button>
+      <button v-if="sso && mode === 'account'" type="button" class="btn lg" @click="withSSO">{{ sso }}</button>
       <div v-if="msg" class="msg small" :class="{ 'err-t': !busy }">{{ msg }}</div>
       <button type="button" class="btn ghost sm alt" @click="setMode(mode === 'token' ? 'account' : 'token')">{{ mode === 'token' ? '使用账号登录' : '使用访问令牌' }}</button>
     </form>
