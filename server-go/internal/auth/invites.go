@@ -138,6 +138,9 @@ func (s *Service) listInvites(w http.ResponseWriter, r *http.Request) (any, erro
 }
 
 func (s *Service) createInvite(w http.ResponseWriter, r *http.Request) (any, error) {
+	if s.closed {
+		return nil, httpx.BadRequest("当前仅支持统一登录，不能通过邀请码注册")
+	}
 	var b struct {
 		Uses int    `json:"uses"`
 		Days int    `json:"days"` // 0 = never expires

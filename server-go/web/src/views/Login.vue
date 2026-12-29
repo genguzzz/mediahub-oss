@@ -25,6 +25,9 @@ const form = ref<HTMLFormElement>()
 /** What the button of the sign-in service says, when the server has one set up (web only). */
 const sso = ref('')
 if (!isNative) fetch('/api/auth/sso').then((r) => (r.ok ? r.json() : null)).then((v) => v?.enabled && (sso.value = v.name ? `使用 ${v.name} 登录` : '统一登录')).catch(() => {})
+/** False when the sign-in service is the only way in; undefined until the server has said so. */
+const local = ref<boolean | undefined>(isNative || undefined)
+if (!isNative) fetch('/v1/auth/ways').then(r => r.json()).then(v => { local.value = v.local !== false }).catch(() => { local.value = true })
 const withSSO = () => location.assign('/api/auth/sso/start')
 /** Focus the first field of the mode (the server address in the app is filled once and kept). */
 const focusFirst = () => form.value?.querySelector<HTMLInputElement>('input[data-first]')?.focus()
@@ -69,10 +72,11 @@ const action = computed(() => (mode.value === 'register' ? (busy.value ? '正在
     <form ref="form" class="card" @submit.prevent="submit">
       <img src="/web/icon.svg" alt="" class="logo" />
       <h1>影库</h1>
-      <p class="muted">{{ mode === 'token' ? '用访问令牌进入影库。' : mode === 'register' ? '用邀请码创建影库账号，同时就是你的 Emby 账号。' : '用你的 Emby 账号登录，继续上次的放映。' }}</p>
+      <p class="muted">{{ !local ? '登录后继续上次的放映。' : mode === 'token' ? '用访问令牌进入影库。' : mode === 'register' ? '用邀请码创建影库账号，同时就是你的 Emby 账号。' : '用你的 Emby 账号登录，继续上次的放映。' }}</p>
       <label v-if="isNative" class="inp"><Server :size="15" /><input v-model="server" type="url" placeholder="服务器地址，https://…" autocomplete="url" autocapitalize="off" /></label>
 
-      <template v-if="mode === 'token'">
+      <template v-if="!local" />
+      <template v-else-if="mode === 'token'">
         <label class="inp"><KeyRound :size="15" /><input data-first v-model="token" type="password" placeholder="访问令牌" autocomplete="current-password" /></label>
       </template>
       <template v-else>
@@ -83,10 +87,10 @@ const action = computed(() => (mode.value === 'register' ? (busy.value ? '正在
         <div class="row reg"><span class="grow small">使用邀请码注册</span><Switch v-model="register" aria-label="使用邀请码注册" /></div>
       </template>
 
-      <button class="btn primary lg" type="submit" :disabled="busy || !ready">{{ mode === 'token' ? (busy ? '正在验证…' : '进入影库') : action }}</button>
-      <button v-if="sso && mode === 'account'" type="button" class="btn lg" @click="withSSO">{{ sso }}</button>
+      <button v-if="local" class="btn primary lg" type="submit" :disabled="busy || !ready">{{ mode === 'token' ? (busy ? '正在验证…' : '进入影库') : action }}</button>
+      <button v-if="sso && mode === 'account'" type="button" class="btn lg" :class="{ primary: local === false }" @click="withSSO">{{ sso }}</button>
       <div v-if="msg" class="msg small" :class="{ 'err-t': !busy }">{{ msg }}</div>
-      <button type="button" class="btn ghost sm alt" @click="setMode(mode === 'token' ? 'account' : 'token')">{{ mode === 'token' ? '使用账号登录' : '使用访问令牌' }}</button>
+      <button v-if="local" type="button" class="btn ghost sm alt" @click="setMode(mode === 'token' ? 'account' : 'token')">{{ mode === 'token' ? '使用账号登录' : '使用访问令牌' }}</button>
     </form>
   </div>
 </template>

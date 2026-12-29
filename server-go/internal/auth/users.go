@@ -21,6 +21,9 @@ import (
 var adultLibs = []string{"AV", "里番"}
 
 func (s *Service) register(w http.ResponseWriter, r *http.Request) (any, error) {
+	if s.closed {
+		return nil, errClosed
+	}
 	var b credentials
 	if err := httpx.Body(r, &b); err != nil {
 		return nil, err

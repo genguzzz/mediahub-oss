@@ -21,11 +21,14 @@ type Config struct {
 	// Emby account: SSO_EMBY_USER / SSO_EMBY_PASS, by default EMBY_USER / EMBY_PASS.
 	SSO                      sso.Config
 	SSOEmbyUser, SSOEmbyPass string
-	AdminToken               string
-	UpdatesDir               string
-	UpdatesBase              string
-	PublicURL                string // how phones reach this server (used for nothing secret; optional)
-	WebDir                   string // optional: serve the web UI from disk instead of the embedded copy (development)
+	// LOCAL_LOGIN=off leaves only that way for people: no Emby password, no registration. APP_TOKEN and sessions that exist
+	// go on. It has no effect while SSO is not set up.
+	LocalLogin  bool
+	AdminToken  string
+	UpdatesDir  string
+	UpdatesBase string
+	PublicURL   string // how phones reach this server (used for nothing secret; optional)
+	WebDir      string // optional: serve the web UI from disk instead of the embedded copy (development)
 
 	TMDBKey      string // TMDb v3 API key or v4 read token
 	TMDBURL      string
@@ -124,6 +127,7 @@ func Load() (*Config, error) {
 		EmbyPublicURL: strings.TrimRight(env("EMBY_PUBLIC_URL", "https://emby.example.com:8920"), "/"),
 		EmbyUser:      os.Getenv("EMBY_USER"), EmbyPass: os.Getenv("EMBY_PASS"),
 		SSO: sso.FromEnv(os.Getenv, ""), SSOEmbyUser: os.Getenv("SSO_EMBY_USER"), SSOEmbyPass: os.Getenv("SSO_EMBY_PASS"),
+		LocalLogin:  !strings.EqualFold(strings.TrimSpace(os.Getenv("LOCAL_LOGIN")), "off"),
 		EmbyLibRoot: strings.TrimRight(env("EMBY_LIB_ROOT", "/media/library"), "/"),
 
 		ProwlarrURL: strings.TrimRight(os.Getenv("PROWLARR_URL"), "/"), ProwlarrKey: os.Getenv("PROWLARR_API_KEY"),

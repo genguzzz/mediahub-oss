@@ -20,7 +20,13 @@ func (s *Service) Register(mux *http.ServeMux) {
 	h := func(pattern string, fn httpx.Handler) { mux.HandleFunc(pattern, httpx.JSON(fn)) }
 	h("POST /v1/auth/login", s.login)
 	h("POST /v1/auth/register", s.register)
+	h("GET /v1/auth/ways", func(http.ResponseWriter, *http.Request) (any, error) { return map[string]bool{"local": !s.closed}, nil })
 	single := s.sso()
+	if !s.cfg.LocalLogin {
+		if s.closed = single.Enabled(); !s.closed {
+			log().Error("LOCAL_LOGIN=off is ignored: single sign-on is not set up")
+		}
+	}
 	mux.Handle(sso.Path, single)
 	mux.Handle(sso.Path+"/", single)
 	h("POST /v1/auth/logout", s.logout)
@@ -55,6 +61,9 @@ func (s *Service) sso() *sso.Handler {
 	return h
 }
 
+// errClosed: only single sign-on opens sessions.
+var errClosed = httpx.Errf(403, "仅支持统一登录")
+
 type credentials struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
@@ -63,6 +72,9 @@ type credentials struct {
 }
 
 func (s *Service) login(w http.ResponseWriter, r *http.Request) (any, error) {
+	if s.closed {
+		return nil, errClosed
+	}
 	var b credentials
 	if err := httpx.Body(r, &b); err != nil {
 		return nil, err

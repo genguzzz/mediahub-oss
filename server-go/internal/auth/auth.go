@@ -75,12 +75,13 @@ func From(ctx context.Context) *Principal {
 }
 
 type Service struct {
-	cfg   *config.Config
-	st    *store.Store
-	em    *emby.Client
-	limit *limiter
-	regMu sync.Mutex // one registration at a time: an invite's use count stays exact
-	now   func() time.Time
+	cfg    *config.Config
+	st     *store.Store
+	em     *emby.Client
+	closed bool // only single sign-on opens sessions (LOCAL_LOGIN=off)
+	limit  *limiter
+	regMu  sync.Mutex // one registration at a time: an invite's use count stays exact
+	now    func() time.Time
 }
 
 func New(cfg *config.Config, st *store.Store, em *emby.Client) *Service {
@@ -167,6 +168,9 @@ func (s *Service) Check(w http.ResponseWriter, r *http.Request) (*http.Request, 
 	}
 	if r.Method == "POST" && (p == "/v1/auth/login" || p == "/v1/auth/register") {
 		return r, true // public; rate-limited in the handlers
+	}
+	if r.Method == "GET" && p == "/v1/auth/ways" {
+		return r, true
 	}
 	tok, hasBearer := bearer(r)
 	if hasBearer && s.cfg.AppToken != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(s.cfg.AppToken)) == 1 {
