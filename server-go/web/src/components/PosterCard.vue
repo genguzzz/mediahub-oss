@@ -3,7 +3,7 @@ import { Play } from 'lucide-vue-next'
 import Img from './ui/Img.vue'
 
 /**
- * Poster (2:3) or thumb (16:9, `wide`) card. Corner slots: `tl` / `tr` badges; `actions` appear in a
+ * Poster (2:3) or thumb (16:9, `wide`) card. Corner slots: `tl` / `tr` badges, `br` a button on artwork; `actions` appear in a
  * gradient at the bottom on hover (always visible on touch). Emits click; `to` makes it a link.
  * `skeleton` renders the same boxes (artwork, title line, subtitle line) as placeholders, so content
  * replaces it without moving anything.
@@ -25,6 +25,7 @@ const emit = defineEmits<{ click: [] }>()
       <div class="tl"><slot name="tl" /></div>
       <div class="tr"><slot name="tr" /></div>
       <div class="shade"></div>
+      <div v-if="$slots.br" class="br"><slot name="br" /></div>
       <div v-if="play" class="playbtn"><Play :size="18" fill="currentColor" /></div>
       <div v-if="$slots.actions" class="acts" @click.stop.prevent><slot name="actions" /></div>
       <div v-if="progress != null && progress > 0" class="prog"><i :style="{ width: Math.min(100, progress) + '%' }"></i></div>
@@ -48,6 +49,7 @@ const emit = defineEmits<{ click: [] }>()
 .pc:focus-visible .art { box-shadow: 0 0 0 2px var(--accent); }
 .shade { position: absolute; inset: 0; background: linear-gradient(180deg, var(--media-scrim) 0%, transparent 30%, transparent 50%, var(--media-scrim-strong) 100%); opacity: 0; transition: opacity .18s; pointer-events: none; }
 .tl, .tr { position: absolute; top: 6px; display: flex; flex-direction: column; gap: 4px; z-index: 2; }
+.br { position: absolute; right: 6px; bottom: 12px; z-index: 3; }
 .tl { left: 6px; align-items: flex-start; } .tr { right: 6px; align-items: flex-end; }
 .tl :deep(.tag), .tr :deep(.tag) { box-shadow: var(--media-shadow); backdrop-filter: blur(6px); }
 .rank { position: absolute; left: 0; bottom: 0; z-index: 2; padding: 2px 10px 2px 8px; font-size: var(--fs-2xl); font-weight: 800; font-style: italic; color: var(--media-ink); text-shadow: var(--media-text-shadow); }

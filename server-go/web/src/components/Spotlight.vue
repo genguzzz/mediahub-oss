@@ -3,6 +3,7 @@ import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive,
 import { ChevronLeft, ChevronRight, Play, Info, Star, Clapperboard, Library } from 'lucide-vue-next'
 import { embyImg, type EmbyBrief, type MediaBrief } from '../api'
 import { mediaUrl } from '../native'
+import AppPlay from './AppPlay.vue'
 
 const props = defineProps<{ library?: EmbyBrief[]; trends?: MediaBrief[]; loading?: boolean }>()
 const slides = computed(() => {
@@ -11,13 +12,13 @@ const slides = computed(() => {
     type: m.type === 'Series' ? '剧集' : '电影', genres: m.genres?.slice(0, 3),
     length: m.type === 'Series' ? '' : m.minutes ? `${m.minutes} 分钟` : '',
     image: embyImg(m.backdrop, 1600, 'Backdrop'),
-    to: '/item/' + m.id, play: m.type === 'Movie' ? '/play/' + m.id : '', label: '最新入库',
+    to: '/item/' + m.id, id: m.id, kind: m.type, play: m.type === 'Movie' ? '/play/' + m.id : '', label: '最新入库',
     more: { to: '/library', label: '媒体库' },
   }))
   const trends = (props.trends || []).filter(m => m.backdrop && m.tmdbid).map(m => ({
     title: m.title, year: m.year, score: m.vote, overview: m.overview, type: m.type === 'tv' ? '剧集' : '电影',
     image: m.backdrop!.replace('/w780/', '/w1280/'), genres: [] as string[], length: '',
-    to: `/media/${m.type}/${m.tmdbid}`, play: '', label: '本周趋势',
+    to: `/media/${m.type}/${m.tmdbid}`, id: '', kind: '', play: '', label: '本周趋势',
     more: { to: '/explore', label: '分类探索' },
   }))
   return [...local.filter(x => x.image), ...trends, ...local.filter(x => !x.image)].slice(0, 6)
@@ -65,6 +66,7 @@ function swipe(e: TouchEvent) {
       <p v-if="current.overview">{{ current.overview }}</p>
       <div class="actions">
         <RouterLink v-if="current.play" class="btn primary lg" :to="current.play"><Play :size="18" fill="currentColor" />立即播放</RouterLink>
+        <AppPlay v-if="current.id" :id="current.id" :type="current.kind" class="secondary">{{ current.play ? 'App 播放' : '在 App 中打开' }}</AppPlay>
         <RouterLink :class="current.play ? 'secondary' : 'primary'" class="btn lg" :to="current.to"><Info :size="18" />查看详情</RouterLink>
         <RouterLink v-if="!current.play" class="btn lg secondary" :to="current.more.to">
           <Library :size="17" />{{ current.more.label }}

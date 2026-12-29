@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { computed } from 'vue'
-import { KeyRound, Palette, EyeOff, Database, Info, LogOut, Sun, Moon, Server, UserRound } from 'lucide-vue-next'
+import { KeyRound, Palette, EyeOff, Database, Info, LogOut, Sun, Moon, Server, UserRound, Smartphone } from 'lucide-vue-next'
 import SettingsSection from '../components/settings/SettingsSection.vue'
 import SettingRow from '../components/settings/SettingRow.vue'
 import Segmented from '../components/ui/Segmented.vue'
@@ -12,6 +12,7 @@ import { api, post, errText } from '../api'
 import { useLoad } from '../composables/load'
 import { THEMES, type ThemeId } from '../theme'
 import { isNative, savedServer } from '../native'
+import { appLinks, onIOS, setAppLinks } from '../appLink'
 import { store, signIn, setTheme, setAdult, signOut, confirm, toast, isAdmin } from '../store'
 
 /** 设置: account (or access token), theme, adult content; for admins also server caches, config and dependency status. */
@@ -76,6 +77,12 @@ const show = (v: unknown) => (v == null ? '未设置' : Array.isArray(v) ? (v.le
     <SettingsSection title="外观" :icon="Palette">
       <SettingRow label="主题" desc="深色是默认主题。">
         <Segmented :model-value="theme" :options="themeOptions" aria-label="主题" @update:model-value="onTheme" />
+      </SettingRow>
+    </SettingsSection>
+
+    <SettingsSection v-if="onIOS" title="影库 App" :icon="Smartphone">
+      <SettingRow label="显示“App 播放”按钮" desc="在影片、分集和播放页提供按钮，跳转到本机的影库 App 播放。需已安装 App，仅对此浏览器生效。">
+        <Switch :model-value="appLinks()" aria-label="显示 App 播放按钮" @update:model-value="setAppLinks" />
       </SettingRow>
     </SettingsSection>
 

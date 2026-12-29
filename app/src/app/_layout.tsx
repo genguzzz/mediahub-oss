@@ -33,6 +33,9 @@ void loadSettings().then(() => {
   void registerBackgroundCheck();
 });
 
+// A page opened from outside (mediahub://player?id=… on the web pages) has the home screen under it to go back to.
+export const unstable_settings = { anchor: "(tabs)" };
+
 export default function RootLayout() {
   const loaded = useSettingsLoaded();
   const themePref = useSettings((s) => s.theme);

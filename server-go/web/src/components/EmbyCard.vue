@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import PosterCard from './PosterCard.vue'
+import AppPlay from './AppPlay.vue'
 import { embyImg, type EmbyBrief } from '../api'
 
 /** An Emby item: series name for episodes, progress for resume, 未刮削 badge. Thumb (16:9) with `wide`. */
@@ -16,5 +17,6 @@ const src = computed(() => props.wide && props.it.backdrop ? embyImg(props.it.ba
   <PosterCard :src="src" :title="title" :sub="subline" :to="to" :wide="wide" :progress="it.progress" :play="resume">
     <template #tl><span v-if="it.watched" class="tag solid">已看</span></template>
     <template #tr><span v-if="!it.scraped && it.type !== 'Episode'" class="tag warn">未刮削</span></template>
+    <template #br><AppPlay corner :id="it.id" :type="it.type" /></template>
   </PosterCard>
 </template>

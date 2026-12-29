@@ -12,6 +12,7 @@ import Loading from '../components/ui/Loading.vue'
 import Tabs from '../components/ui/Tabs.vue'
 import SlideRow from '../components/ui/SlideRow.vue'
 import EmbyCard from '../components/EmbyCard.vue'
+import AppPlay from '../components/AppPlay.vue'
 import MediaCard from '../components/MediaCard.vue'
 import PosterCard from '../components/PosterCard.vue'
 import RefreshDialog from '../components/RefreshDialog.vue'
@@ -139,6 +140,7 @@ const copy = (s: string) => navigator.clipboard?.writeText(s).then(() => toast('
               <div class="acts">
                 <RouterLink v-if="it.type !== 'Series'" :to="`/play/${it.id}`" class="btn primary lg"><Play :size="16" fill="currentColor" />播放</RouterLink>
                 <RouterLink v-else-if="firstEp" :to="`/play/${firstEp.id}`" class="btn primary lg"><Play :size="16" fill="currentColor" />播放 S{{ firstEp.season }} E{{ firstEp.episode }}</RouterLink>
+                <AppPlay v-if="playId" :id="playId" />
                 <template v-if="d.data.value?.canTrack">
                   <button class="btn lg" :disabled="saving" :aria-pressed="!!it.favorite" @click="toggle('favorite')"><Heart :size="16" :fill="it.favorite ? 'currentColor' : 'none'" />{{ it.favorite ? '已收藏' : '收藏' }}</button>
                   <button class="btn lg" :disabled="saving" :aria-pressed="!!it.watched" @click="toggle('watched')"><CircleCheck :size="16" />{{ it.watched ? '已看' : '标为已看' }}</button>
@@ -180,6 +182,7 @@ const copy = (s: string) => navigator.clipboard?.writeText(s).then(() => toast('
               <Img :src="embyImg(e.image, 400)" ratio="16 / 9" />
               <span class="pl"><Play :size="16" fill="currentColor" /></span>
               <span v-if="e.episode != null" class="no tnum">{{ e.episode }}</span>
+              <AppPlay corner :id="e.id" class="app" />
             </RouterLink>
             <div class="row" style="align-items: flex-start">
               <div class="grow">
@@ -279,6 +282,7 @@ h1 { font-size: clamp(32px,3vw,52px); font-weight: 700; line-height: 1.2; }
 .pl { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); opacity: 0; transition: opacity .15s; }
 @media (hover: hover) { .th:hover .pl { opacity: 1; } }
 .no { position: absolute; left: 8px; bottom: 6px; font-weight: 800; font-size: var(--fs-xl); color: #fff; text-shadow: 0 1px 6px rgba(0,0,0,.8); }
+.app { position: absolute; right: 8px; bottom: 8px; }
 .t { font-weight: 500; }
 @media (max-width: 900px) {
   .in { padding: 10px 14px 20px; }

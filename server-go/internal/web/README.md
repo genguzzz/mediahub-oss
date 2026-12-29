@@ -189,6 +189,10 @@ How it plays, and why (measured against a 115 strm library):
 - **字幕时间偏移** (`player/subOffset.ts`, `components/player/SubTiming.vue`): −0.5 / −0.1 / +0.1 / +0.5 s under 字幕 with the current value (字幕提前 1.5 秒 / 字幕延后 0.5 秒) and 重置; Z / X and Shift+Z / Shift+X do the same and show the value on the video. It applies live: text cues are moved on the hidden track (each cue keeps its own time), JASSUB gets it as `timeOffset` and redraws when paused. Remembered per item in `localStorage` (`mh_sub_offset_<itemId>`).
 - No silent retries: a failed direct play (for example an expired CDN link after a long pause) shows 重试 / 改用 Emby 转码.
 
+## Opening the iOS app (`web/src/appLink.ts`, `components/AppPlay.vue`)
+
+On iPhone and iPad browsers, films, episodes, library cards and the player carry a button with the 影库 mark that opens `mediahub://player?id=<Emby id>` (with `at=` seconds from the web player) or `mediahub://emby/<id>` for a series: these are the app's own routes (`app/src/app`). A page cannot tell whether the app is installed, so it is a setting of the browser (设置 → 影库 App): on for administrators, off for others.
+
 ## 媒体库: sorting and filtering
 
 One row at the top: search, sort (field + a 升序 / 降序 toggle) and 筛选. Both menus are reka **Popovers (non-modal)**: a modal Select locks the body's scroll, which hid the scrollbar and added `padding-right`, so the grid narrowed and right-aligned controls moved by the scrollbar's width (measured at 1280 px: the 4th card moved 5 px, cards shrank 1.7 px, the search box moved 10 px). Now nothing moves (0 px on every rect). The filter count sits on the button's corner, so it never changes the button's width. Active filters show as removable chips under the library tiles with 清除全部. Every choice is in the URL query (reload, back and forward keep it); a change keeps the old grid, dimmed, with a thin running line above it, until the new page arrives.

@@ -21,6 +21,7 @@ import { assCue, toVtt, vttSeconds } from '../player/subText'
 import { openEmbedded, type Embedded } from '../player/embedded'
 import OnlineSubs, { type OnlinePick } from '../components/player/OnlineSubs.vue'
 import SubTiming from '../components/player/SubTiming.vue'
+import AppPlay from '../components/AppPlay.vue'
 
 /**
  * Player. /v1/embyadmin/play/{id} → direct play when the browser can decode the file (the <video> follows the
@@ -858,6 +859,7 @@ function copyProblem() {
         <div class="t1 ellipsis">{{ title }}</div>
         <div v-if="subtitle" class="t2 ellipsis">{{ subtitle }}</div>
       </div>
+      <AppPlay corner :id="id" :at="() => shownTime" @open="video?.pause()" />
       <span v-if="subBusy" class="chip"><LoaderCircle :size="14" class="rot" />{{ subBusy }}</span>
       <span v-else-if="subNote" class="chip">{{ subNote }}</span>
       <div v-if="conv" class="conv" tabindex="0" :aria-label="`${conv.title}：${conv.why}`">
@@ -1002,6 +1004,7 @@ function copyProblem() {
               <button v-if="!forceTranscode" class="btn" @click="setTranscode(true)">改用转码播放</button>
             </template>
           </template>
+          <AppPlay :id="id" :at="() => shownTime" />
           <button class="btn" @click="back">返回</button>
           <button class="btn ghost cp" @click="copyProblem"><Copy :size="15" />复制错误信息</button>
         </div>
