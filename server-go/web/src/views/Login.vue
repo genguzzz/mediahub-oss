@@ -28,7 +28,10 @@ if (!isNative) fetch('/api/auth/sso').then((r) => (r.ok ? r.json() : null)).then
 /** False when the sign-in service is the only way in; undefined until the server has said so. */
 const local = ref<boolean | undefined>(isNative || undefined)
 if (!isNative) fetch('/v1/auth/ways').then(r => r.json()).then(v => { local.value = v.local !== false }).catch(() => { local.value = true })
-const withSSO = () => location.assign('/api/auth/sso/start')
+const withSSO = () => {
+  sessionStorage.setItem('mh_return', location.hash) // router.ts comes back to it: the server does not see the hash
+  location.assign('/api/auth/sso/start')
+}
 /** Focus the first field of the mode (the server address in the app is filled once and kept). */
 const focusFirst = () => form.value?.querySelector<HTMLInputElement>('input[data-first]')?.focus()
 onMounted(focusFirst)

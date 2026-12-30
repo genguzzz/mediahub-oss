@@ -3,6 +3,12 @@ import Home from './views/Home.vue'
 import { isAdmin, store } from './store'
 import { scrollBehavior } from './nav'
 
+// Back from the sign-in service at the front page (Login.vue): go on to the page that asked for it. Before the router
+// reads the address.
+const back = sessionStorage.getItem('mh_return')
+if (back && !location.hash) history.replaceState(history.state, '', back)
+sessionStorage.removeItem('mh_return')
+
 // meta.key: pages whose address changes within them (媒体库's library, 管理's tab) keep one key, so switching
 // does not run the page transition over the title and tabs; only their content changes.
 // Hash history: the Go server serves index.html only at /, and the iOS app loads it from its own origin.

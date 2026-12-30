@@ -11,7 +11,8 @@ function open(e: Event) {
   e.preventDefault()
   e.stopPropagation()
   emit('open')
-  location.href = appUrl(props.id, props.type, props.at?.())
+  // the outermost page, when another site shows this one in a frame: a frame may not start apps everywhere
+  ;(window.top ?? window).location.href = appUrl(props.id, props.type, props.at?.())
 }
 </script>
 
