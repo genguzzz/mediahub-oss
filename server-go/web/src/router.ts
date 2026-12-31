@@ -45,6 +45,8 @@ export const router = createRouter({
   ],
   scrollBehavior,
 })
+// The browser's default, which vue-router turns off with a scrollBehavior: iOS needs it to show the page underneath a back swipe.
+history.scrollRestoration = 'auto'
 
 // Pages marked admin (ingest, tasks, 管理) are for administrators; the server refuses
 // their calls to other accounts anyway, so this only keeps people off pages that cannot load.

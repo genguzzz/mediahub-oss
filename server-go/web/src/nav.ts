@@ -21,6 +21,11 @@ export const scrollBehavior: RouterScrollBehavior = async (_to, _from, saved) =>
   return saved || { top: 0 }
 }
 
+// After a back swipe the system has moved the page in already; ours would be a second animation.
+let swipedAt = -Infinity
+window.addEventListener('popstate', e => { swipedAt = (e as PopStateEvent & { hasUAVisualTransition?: boolean }).hasUAVisualTransition ? performance.now() : -Infinity })
+export const swiped = () => performance.now() - swipedAt < 500
+
 /**
  * `key()` while the page's own route is current (see `mine` below), else the last such value. A
  * kept-alive page watches this instead of the route, so it does not load another page's query while hidden

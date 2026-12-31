@@ -13,7 +13,7 @@ import NavDrawer from './components/NavDrawer.vue'
 import Loading from './components/ui/Loading.vue'
 import { store, resume, setTheme, startTaskBadge, loadSubs, isAdmin, signOut, toast } from './store'
 import { THEMES } from './theme'
-import { KEEP, routeLeaving, routeLeft } from './nav'
+import { KEEP, routeLeaving, routeLeft, swiped } from './nav'
 
 // admin: only for administrators (Emby administrators and the access token); other accounts watch and browse.
 const allPrimary = [
@@ -71,7 +71,7 @@ async function logout() {
   <Login v-else-if="!store.authed" />
   <template v-else>
   <RouterView v-if="route.meta.bare" v-slot="{ Component }">
-    <Transition name="route" mode="out-in"><component :is="Component" :key="route.path" /></Transition>
+    <Transition name="route" mode="out-in" :css="!swiped()"><component :is="Component" :key="route.path" /></Transition>
   </RouterView>
   <!-- hidden, not removed, while the player is open, so the kept-alive pages survive it (nav.ts KEEP) -->
   <div v-show="!route.meta.bare" class="shell">
@@ -123,7 +123,7 @@ async function logout() {
     </header>
     <main>
       <RouterView v-slot="{ Component }">
-        <Transition name="route" mode="out-in" @before-leave="routeLeaving" @after-leave="routeLeft" @leave-cancelled="routeLeft">
+        <Transition name="route" mode="out-in" :css="!swiped()" @before-leave="routeLeaving" @after-leave="routeLeft" @leave-cancelled="routeLeft">
           <KeepAlive :include="KEEP" :max="10"><component :is="Component" v-if="!route.meta.bare && (!route.meta.admin || isAdmin())" :key="route.meta.keyFull ? route.fullPath : (route.meta.key as string) || route.path" /></KeepAlive>
         </Transition>
       </RouterView>
