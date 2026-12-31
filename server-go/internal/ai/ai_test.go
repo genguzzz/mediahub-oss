@@ -294,12 +294,12 @@ func TestTurnStreamsToolAndCard(t *testing.T) {
 func TestResumeExistingChat(t *testing.T) {
 	r := newRig(t)
 	r.chat(t, `{"message":"第一问"}`)
-	evs := r.chat(t, `{"chatId":1,"message":"接着说","effort":"off","webSearch":false}`)
+	evs := r.chat(t, `{"chatId":1,"message":"接着说","model":"claude-sonnet-5","effort":"off","webSearch":false}`)
 	if find(evs, "done") == nil || find(evs, "chat")["chatId"] != 1.0 {
 		t.Fatalf("second turn = %v", evs)
 	}
 	req := r.agent.last()
-	if req["resume"] != "sess-1" || req["effort"] != nil || req["thinking"].(map[string]any)["type"] != "disabled" || len(req["tools"].([]any)) != 0 {
+	if req["resume"] != "sess-1" || req["model"] != defaultModel || req["effort"] != "low" || req["thinking"].(map[string]any)["type"] != "adaptive" || len(req["tools"].([]any)) != 0 {
 		t.Fatalf("resume options = %v", req)
 	}
 	if p := req["prompt"].(string); strings.Contains(p, "<earlier_in_this_chat>") || !strings.Contains(p, "<recent_conversations>\n(none)") {
@@ -454,12 +454,12 @@ func TestSettingsAndOptions(t *testing.T) {
 	if put(`{"apiKey":"sk-x"}`) != 400 {
 		t.Fatal("a key must be refused")
 	}
-	if put(`{"model":"claude-opus-5-5","effort":"high","webSearch":false}`) != 200 {
+	if put(`{"model":"opus","effort":"high","webSearch":false}`) != 200 {
 		t.Fatal("put")
 	}
 	var o map[string]any
 	getJSON(t, r.srv.URL+"/v1/ai/options", &o)
-	if o["defaults"].(map[string]any)["model"] != "claude-opus-5-5" || o["efforts"].([]any)[0].(map[string]any)["hint"] != "不指定，用服务器的设置（现在是高）" ||
+	if o["defaults"].(map[string]any)["model"] != "opus" || o["efforts"].([]any)[0].(map[string]any)["hint"] != "不指定，用服务器的设置（现在是高）" ||
 		o["webSearch"].(map[string]any)["default"] != false {
 		t.Fatalf("options = %v", o)
 	}

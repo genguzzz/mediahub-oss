@@ -9,6 +9,7 @@
 package ai
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -90,7 +92,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /v1/ai/settings", j(s.putSettings))
 	mux.HandleFunc("PUT /admin/ai/settings", j(s.putSettings))
 	// the chat's model menu (both apps render these lists as given)
-	mux.HandleFunc("GET /v1/ai/options", j(func(w http.ResponseWriter, r *http.Request) (any, error) { return s.options(), nil }))
+	mux.HandleFunc("GET /v1/ai/options", j(func(w http.ResponseWriter, r *http.Request) (any, error) { return s.options(r.Context()), nil }))
 
 	mux.HandleFunc("POST /v1/ai/chat", s.postChat)
 	mux.HandleFunc("GET /v1/ai/chats", j(func(w http.ResponseWriter, r *http.Request) (any, error) { return s.listChats(), nil }))
@@ -192,20 +194,70 @@ type choice struct {
 
 const (
 	defaultEffort = "medium"
-	defaultModel  = "claude-sonnet-5"
+	defaultModel  = "sonnet"
 )
 
-// How hard the model thinks (adaptive thinking's effort; "off" = no thinking).
+// How hard the model thinks (adaptive thinking's effort). The current models always think, so there is no "off" in the menu.
 var efforts = []choice{
-	{"off", "关", "不思考，最快最省，适合简单问答"},
-	{"low", "低", "想得少，省 token"},
+	{"low", "低", "想得少，最快最省，适合简单问答"},
 	{"medium", "中", "平衡，大多数找片和推荐"},
 	{"high", "高", "想得最久，复杂的推荐和排查"},
 }
 
+// Named by line: agentd runs the newest version of each (its GET /v1/models), so nothing here changes with a release.
 var models = []choice{
-	{"claude-sonnet-5", "Sonnet", "快，日常够用"},
-	{"claude-opus-5-5", "Opus", "最强，慢一些、更费 token"},
+	{"sonnet", "Sonnet", "快，日常够用"},
+	{"opus", "Opus", "最强，慢一些、更费 token"},
+}
+
+// normEffort maps "off", still stored or sent by older clients, to the lowest level.
+func normEffort(v string) string {
+	if v == "off" {
+		return "low"
+	}
+	return v
+}
+
+// offered maps a client's pick to the menu: a line, or a full model id saved from an older menu ("claude-opus-5-5"
+// → "opus"); "" when it is neither.
+func offered(m string) string {
+	for _, x := range models {
+		if m == x.Value || strings.HasPrefix(m, "claude-"+x.Value+"-") {
+			return x.Value
+		}
+	}
+	return ""
+}
+
+// menu is the model list with the versions agentd runs now ("Sonnet 5.6"); plain names when it can't say.
+func (s *Service) menu(ctx context.Context) []choice {
+	out := slices.Clone(models)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(cmp.Or(s.agent.URL, "http://127.0.0.1:8795"), "/")+"/v1/models", nil)
+	if err != nil {
+		return out
+	}
+	req.Header.Set("Authorization", "Bearer "+s.agent.Token)
+	res, err := (&http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}).Do(req) // loopback: never through a proxy
+	if err != nil {
+		return out
+	}
+	defer res.Body.Close()
+	var v struct {
+		Models []struct{ Line, Name string }
+	}
+	if res.StatusCode != http.StatusOK || json.NewDecoder(res.Body).Decode(&v) != nil {
+		return out
+	}
+	for i := range out {
+		for _, m := range v.Models {
+			if m.Line == out[i].Value && m.Name != "" {
+				out[i].Label = m.Name
+			}
+		}
+	}
+	return out
 }
 
 func isEffort(v string) bool {
@@ -226,16 +278,16 @@ type Usage struct {
 	Searches   int `json:"searches"`
 }
 
-// USD per million tokens (Anthropic's price list, 2026-11); cacheWrite = 5-minute cache writes. Web search $10 per
+// USD per million tokens (Anthropic's price list, 2026-12); cacheWrite = 5-minute cache writes. Web search $10 per
 // 1,000; web fetch free.
 var prices = map[string][4]float64{ // input, output, cacheWrite, cacheRead
-	"claude-sonnet-5": {2, 10, 2.5, 0.2},
-	"claude-opus-5-5": {4, 20, 5, 0.2},
+	"sonnet": {2, 10, 2.5, 0.1},
+	"opus":   {4, 20, 5, 0.2},
 }
 
 // costOf prices a turn's usage; false for a model without a known price.
 func costOf(model string, u Usage) (float64, bool) {
-	p, ok := prices[model]
+	p, ok := prices[offered(model)]
 	if !ok {
 		return 0, false
 	}
@@ -253,6 +305,7 @@ func (s *Service) loadSettings() *stored {
 			log().Warn("settings unreadable", "err", err)
 		}
 	}
+	st.Effort = normEffort(st.Effort)
 	if !isEffort(st.Effort) {
 		st.Effort = ""
 	}
@@ -277,10 +330,13 @@ func (s *Service) effective() effective {
 	if e.Model == "" {
 		e.Model = defaultModel
 	}
+	if m := offered(e.Model); m != "" {
+		e.Model = m // a full id saved from an older menu ("claude-opus-5-5") runs its line's newest version
+	}
 	if e.Effort == "" {
 		e.Effort = defaultEffort
-		if isEffort(s.cfg.AIEffort) {
-			e.Effort = s.cfg.AIEffort
+		if isEffort(normEffort(s.cfg.AIEffort)) {
+			e.Effort = normEffort(s.cfg.AIEffort)
 		}
 	}
 	if st.WebSearch != nil {
@@ -336,13 +392,13 @@ func (s *Service) status(ctx context.Context) map[string]any {
 	}
 	if st.Effort != "" {
 		effortFrom = "app"
-	} else if isEffort(s.cfg.AIEffort) {
+	} else if isEffort(normEffort(s.cfg.AIEffort)) {
 		effortFrom = "server"
 	}
 	return map[string]any{
 		"configured": h != nil && h.OK, "apiKey": key, "apiKeyFrom": keyFrom, "baseUrl": "", "baseUrlFrom": nil,
 		"model": e.Model, "modelFrom": modelFrom, "effort": e.Effort, "effortFrom": effortFrom, "efforts": efforts,
-		"webSearch": e.WebSearch, "proxy": proxy, "models": models,
+		"webSearch": e.WebSearch, "proxy": proxy, "models": s.menu(ctx),
 	}
 }
 
@@ -381,9 +437,10 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) (any, erro
 	var effort *string // nil = absent; "" = null (clear)
 	if raw, ok := b["effort"]; ok {
 		v := ""
-		if string(raw) != "null" && (json.Unmarshal(raw, &v) != nil || !isEffort(v)) {
+		if string(raw) != "null" && (json.Unmarshal(raw, &v) != nil || !isEffort(normEffort(v))) {
 			return nil, httpx.BadRequest("")
 		}
+		v = normEffort(v)
 		effort = &v
 	}
 	var web **bool
@@ -425,7 +482,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) (any, erro
 }
 
 // options is the app's model menu: models, thinking levels (the first, 默认 = "", sends nothing), web search default.
-func (s *Service) options() map[string]any {
+func (s *Service) options(ctx context.Context) map[string]any {
 	e := s.effective()
 	now := e.Effort
 	for _, x := range efforts {
@@ -435,7 +492,7 @@ func (s *Service) options() map[string]any {
 	}
 	list := append([]choice{{"", "默认", "不指定，用服务器的设置（现在是" + now + "）"}}, efforts...)
 	return map[string]any{
-		"models": models, "efforts": list,
+		"models": s.menu(ctx), "efforts": list,
 		"webSearch": map[string]any{"default": e.WebSearch, "hint": "查剧情、新片时搜网页；关掉更省"},
 		"defaults":  map[string]any{"model": e.Model, "effort": ""},
 	}

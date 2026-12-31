@@ -168,7 +168,7 @@ type ask struct {
 func (s *Service) postChat(w http.ResponseWriter, r *http.Request) {
 	var a ask
 	err := httpx.Body(r, &a)
-	if err == nil && (a.ChatID < 0 || utf16Len(a.Message) > 4000 || a.Model != nil && utf16Len(*a.Model) > 80 || utf16Len(a.Screen) > 300 || a.Effort != "" && !isEffort(a.Effort)) {
+	if err == nil && (a.ChatID < 0 || utf16Len(a.Message) > 4000 || a.Model != nil && utf16Len(*a.Model) > 80 || utf16Len(a.Screen) > 300 || a.Effort != "" && !isEffort(normEffort(a.Effort))) {
 		err = httpx.BadRequest("")
 	}
 	var run *Run
@@ -289,6 +289,7 @@ type sdkMessage struct {
 	Type      string  `json:"type"`
 	Subtype   string  `json:"subtype"`
 	SessionID string  `json:"session_id"`
+	Model     string  `json:"model"` // init: the version agentd picked
 	Parent    *string `json:"parent_tool_use_id"`
 	Event     *struct {
 		Type         string    `json:"type"`
@@ -377,12 +378,12 @@ func (s *Service) turn(ctx context.Context, c *Chat, question string, a ask, run
 	var text strings.Builder
 	e := s.effective()
 	model := e.Model
-	if a.Model != nil && *a.Model != "" {
-		model = *a.Model
+	if a.Model != nil && offered(*a.Model) != "" {
+		model = offered(*a.Model)
 	}
 	effort := e.Effort
 	if a.Effort != "" {
-		effort = a.Effort
+		effort = normEffort(a.Effort)
 	}
 	web := e.WebSearch
 	if a.WebSearch != nil {
@@ -518,12 +519,8 @@ func (s *Service) turn(ctx context.Context, c *Chat, question string, a ask, run
 		MCPServers:   map[string]agentd.MCPServer{"mediahub": {Type: "http", URL: s.MCPBase + token}},
 		MaxTurns:     30, IncludePartialMessages: true, Resume: session,
 	}
-	if effort == "off" {
-		req.Thinking = map[string]any{"type": "disabled"}
-	} else {
-		req.Thinking = map[string]any{"type": "adaptive", "display": "summarized"}
-		req.Effort = effort
-	}
+	req.Thinking = map[string]any{"type": "adaptive", "display": "summarized"}
+	req.Effort = effort
 	stream, err := s.agent.Query(ctx, req)
 	if err != nil {
 		var ae *agentd.Error
@@ -550,6 +547,9 @@ func (s *Service) turn(ctx context.Context, c *Chat, question string, a ask, run
 		var sm sdkMessage
 		if json.Unmarshal(m.Raw, &sm) != nil {
 			continue
+		}
+		if sm.Type == "system" && sm.Model != "" {
+			model = sm.Model
 		}
 		if sm.SessionID != "" {
 			c.mu.Lock()
